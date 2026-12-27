@@ -100,7 +100,9 @@ func TestEditedAndReopenedCommentsAreNew(t *testing.T) {
 
 	// A change of the code by the agent does not make a comment new.
 	a.fix()
-	a.want("the code changed   sent", "Y copies 2 comments again")
+	a.want("the code changed   sent", "S shows 1 changed file")
+	a.keys("S")
+	a.want("Y copies 2 comments again")
 }
 
 func TestEditDuringCopyStaysNew(t *testing.T) {

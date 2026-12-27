@@ -93,18 +93,13 @@ func (m *Model) drawTitle(c *canvas) {
 	case len(m.snap.Work) == 0:
 		right = c.right(right, 0, "nothing uncommitted", t.faint, false)
 	case m.hideUncommitted:
-		right = c.right(right, 0, "○ uncommitted hidden", t.soft, false)
-		m.button(rect{right, 0, 20, 1}, "u")
+		right = m.drawToggle(c, right, "u", "○ uncommitted hidden", t.soft)
 	default:
-		right = c.right(right, 0, "● uncommitted shown", t.amber, false)
-		m.button(rect{right, 0, 19, 1}, "u")
+		right = m.drawToggle(c, right, "u", "● uncommitted shown", t.amber)
 	}
 	right -= 2
 	if m.display.hideSpace {
-		const text = "○ whitespace hidden"
-		right = c.right(right, 0, text, t.soft, false)
-		m.button(rect{right, 0, ansi.StringWidth(text), 1}, "w")
-		right -= 2
+		right = m.drawToggle(c, right, "w", "○ whitespace hidden", t.soft) - 2
 	}
 	x := c.put(2, 0, right, truncate(clean(m.snap.Branch), c.w/3), t.text, true)
 	x = c.put(x, 0, right, "  compared with  ", t.soft, false)
@@ -148,6 +143,15 @@ func (m *Model) drawTitle(c *canvas) {
 	if viewed > 0 {
 		c.put(x+3, 0, right, fmt.Sprintf("%d viewed", viewed), t.soft, false)
 	}
+}
+
+// drawToggle draws the state of a view setting in the title, with the key that
+// changes it. The text ends before x. It returns the x where the key starts.
+func (m *Model) drawToggle(c *canvas, x int, key, text string, color rgb) int {
+	start := c.right(x, 0, text, color, false)
+	start = c.right(start-1, 0, key, m.theme.blue, true)
+	m.button(rect{start, 0, x - start, 1}, key)
+	return start
 }
 
 func (m *Model) putStats(c *canvas, x, y, maxX, added, removed int) int {
@@ -513,47 +517,81 @@ func (m *Model) drawFooter(c *canvas) {
 		}
 		return
 	}
-	var hints []hint
+	m.drawHints(c, m.hints())
+}
+
+// hints returns the keys for the item at the cursor, with the most important
+// key first, because a narrow window drops the last ones. The help has all
+// other keys. The title shows the keys for the view settings.
+func (m *Model) hints() []hint {
 	switch {
 	case m.mode == modeEdit:
-		hints = nil
+		return nil
 	case m.mode == modePreview:
-		hints = []hint{{"y", "copy"}, {"Y", "copy all"}, {"R", "review comment"}, {"j", "next comment"}, {"enter", "go to code"}, {"esc", "back to diff"}}
+		return []hint{{"y", "copy"}, {"Y", "copy all"}, {"R", "review comment"}, {"j", "next comment"}, {"enter", "go to code"}, {"esc", "back to diff"}}
 	case m.mode == modeFind && m.find.panel == panelDiff:
-		hints = []hint{{"enter", "keep"}, {"down", "next match"}, {"up", "previous match"}, {"esc", "cancel"}}
+		return []hint{{"enter", "keep"}, {"down", "next match"}, {"up", "previous match"}, {"esc", "cancel"}}
 	case m.mode == modeFind:
-		hints = []hint{{"enter", "select"}, {"down", "next"}, {"up", "previous"}, {"esc", "clear"}}
+		return []hint{{"enter", "select"}, {"down", "next"}, {"up", "previous"}, {"esc", "clear"}}
+	}
+	var hints []hint
+	if m.scope != (scope{}) && m.selection == nil && m.find.text[m.focus] == "" {
+		hints = append(hints, hint{"esc", "all changes"})
+	}
+	hints = append(hints, m.itemHints()...)
+	return append(hints, hint{"?", "help"})
+}
+
+func (m *Model) itemHints() []hint {
+	switch {
 	case m.filtered(m.focus):
-		hints = []hint{{"enter", "go to diff"}, {"/", "change filter"}, {"esc", "clear filter"}, {"L", "layout"}, {"?", "help"}}
+		return []hint{{"enter", "go to diff"}, {"/", "change filter"}, {"esc", "clear filter"}}
 	case m.focus == panelFiles:
-		hints = []hint{{"tab", "panel"}, {"enter", "go to diff"}, {"/", "filter"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"b", "base branch"}, {"L", "layout"}, {"?", "help"}}
+		return []hint{{"enter", "go to diff"}, {"space", "viewed"}, {"C", "comment on file"}, {"/", "filter"}}
 	case m.focus == panelCommits:
-		hints = []hint{{"tab", "panel"}, {"enter", "go to diff"}, {"/", "filter"}, {"esc", "all commits"}, {"u", "uncommitted"}, {"b", "base branch"}, {"L", "layout"}, {"?", "help"}}
+		return []hint{{"enter", "go to diff"}, {"/", "filter"}}
 	case m.focus == panelComments:
-		hints = []hint{{"enter", "go to code"}, {"/", "filter"}, {"r", "resolve"}, {"e", "edit"}, {"x", "delete"}, {"H", "resolved"}, {"p", "preview"}, {"?", "help"}}
+		return []hint{{"enter", "go to code"}, {"r", "resolve"}, {"e", "edit"}, {"x", "delete"}, {"/", "filter"}}
 	case m.selection != nil:
-		hints = []hint{{"c", "comment"}, {"f", "flag"}, {"esc", "clear selection"}, {"?", "help"}}
-	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].kind == rowNote:
-		hints = []hint{{"n", "next comment"}, {"r", "resolve"}, {"e", "edit"}, {"x", "delete"}, {"H", "resolved"}, {"p", "preview"}, {"?", "help"}}
+		return []hint{{"c", "comment"}, {"f", "flag"}, {"esc", "clear selection"}}
+	}
+	// The keys for a line also show while the lines load.
+	r := &row{kind: rowLine}
+	if m.cursor < len(m.rows.rows) {
+		r = &m.rows.rows[m.cursor]
+	} else if !m.partial() {
+		return nil
+	}
+	switch {
+	case r.kind == rowNote:
+		// The heading of the comment shows the keys that change it.
+		return []hint{{"n", "next comment"}, {"p", "preview"}}
 	case m.find.text[panelDiff] != "":
-		hints = []hint{{"n", "next match"}, {"N", "previous match"}, {"/", "new search"}, {"esc", "clear search"}, {"c", "comment"}, {"f", "flag"}, {"?", "help"}}
-	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].isGap():
-		hints = []hint{{"enter", "show more lines"}, {"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"space", "viewed"}, {"o", "open in editor"}, {"u", "uncommitted"}, {"?", "help"}}
-	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].kind == rowFile:
-		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"enter", "fold"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"?", "help"}}
-	default:
-		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"v", "select"}, {"c", "comment"}, {"f", "flag"}, {"space", "viewed"}, {"o", "open in editor"}, {"u", "uncommitted"}, {"w", "whitespace"}, {"?", "help"}}
+		return []hint{{"n", "next match"}, {"N", "previous match"}, {"esc", "clear search"}, {"c", "comment"}}
+	case r.isGap():
+		return []hint{{"enter", "show more lines"}, {"space", "viewed"}, {"→", "next file"}}
+	case r.kind == rowFile:
+		return []hint{{"enter", "fold"}, {"space", "viewed"}, {"C", "comment on file"}, {"→", "next file"}}
 	}
-	if m.mode == modeNormal && m.selection == nil && m.hasSince() && len(hints) > 0 {
-		text := "since review"
-		if m.scope.since {
-			text = "all changes"
-		}
-		if m.scope.since || len(m.snap.Since) > 0 {
-			hints = append([]hint{{"S", text}}, hints...)
-		}
+	return []hint{{"c", "comment"}, {"f", "flag"}, {"v", "select"}, {"space", "viewed"}, {"→", "next file"}, {"/", "search"}}
+}
+
+// nextStep returns the key that continues the review, and its text. The key is
+// empty when there is nothing to do. strong is true for new work.
+func (m *Model) nextStep() (key, text string, color rgb, strong bool) {
+	t := m.theme
+	open, unsent := m.store.Data.Open(), m.store.Data.Unsent()
+	switch {
+	case unsent > 0 && unsent < open:
+		return "y", "y copies " + plural(unsent, "new comment"), t.pink, true
+	case unsent > 0:
+		return "y", "y copies " + plural(unsent, "comment"), t.pink, true
+	case m.snap != nil && !m.partial() && !m.scope.since && m.hasSince() && len(m.snap.Since) > 0:
+		return "S", "S shows " + plural(len(m.snap.Since), "changed file"), t.blue, true
+	case open > 0:
+		return "Y", "Y copies " + plural(open, "comment") + " again", t.soft, false
 	}
-	m.drawHints(c, hints)
+	return "", "", 0, false
 }
 
 func (m *Model) drawHints(c *canvas, hints []hint) {
@@ -562,15 +600,8 @@ func (m *Model) drawHints(c *canvas, hints []hint) {
 	c.fill(rect{0, y, c.w, 1}, t.bar)
 	end := c.w - 2
 	if m.store != nil && m.mode != modePreview && m.mode != modeEdit && m.mode != modeFind {
-		if open, unsent := m.store.Data.Open(), m.store.Data.Unsent(); open > 0 {
-			key, text, color := "y", "y copies "+plural(unsent, "comment"), t.pink
-			switch {
-			case unsent == 0:
-				key, text, color = "Y", "Y copies "+plural(open, "comment")+" again", t.soft
-			case unsent < open:
-				text = "y copies " + plural(unsent, "new comment")
-			}
-			start := c.right(end, y, text, color, unsent > 0)
+		if key, text, color, strong := m.nextStep(); key != "" {
+			start := c.right(end, y, text, color, strong)
 			m.button(rect{start, y, end - start, 1}, key)
 			end = start - 2
 		}

@@ -48,9 +48,9 @@ func TestSinceReview(t *testing.T) {
 	// The point is still there after a restart.
 	b := a.again()
 	b.run(b.Init())
-	b.want("Since review, 1 file", "4 files", "S since review")
+	b.want("Since review, 1 file", "4 files", "S shows 1 changed file")
 	b.keys("S")
-	b.want("+1 −1", secondsLine, "S all changes")
+	b.want("+1 −1", secondsLine, "esc all changes", "Y copies 1 comment again")
 	b.keys("esc")
 	b.want("4 files")
 

@@ -32,7 +32,7 @@ Follow this loop to review changes with an agent:
 5. Press `r` on each fixed comment to mark it as resolved.
 6. Add more comments and press `y` again. The agent gets only the new and edited comments.
 
-Press `?` at any time to open the key list.
+The bar at the bottom shows the main keys for the item at the cursor. Its right side shows the next step of the review, for example `y copies 2 comments`. Press `?` at any time to open the full key list.
 
 ## Key reference
 
