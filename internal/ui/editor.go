@@ -81,8 +81,10 @@ func (m *Model) editorKey(msg tea.KeyPressMsg) tea.Cmd {
 	discard := m.discardNext
 	m.discardNext = false
 	switch key {
-	case "ctrl+s", "ctrl+enter", "alt+enter", "super+enter":
+	case "enter", "ctrl+s", "ctrl+enter", "super+enter":
 		return m.saveDraft()
+	case "shift+enter", "alt+enter", "ctrl+j":
+		return m.newLine()
 	case "ctrl+o":
 		return m.openExternalEditor()
 	case "esc", "ctrl+c":
@@ -94,6 +96,20 @@ func (m *Model) editorKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	return m.updateEditor(msg)
+}
+
+// newLine gives the text area its own key for a new line.
+func (m *Model) newLine() tea.Cmd {
+	return m.updateEditor(tea.KeyPressMsg{Code: tea.KeyEnter})
+}
+
+// newLineKey returns the key for a new line that works in this terminal. Some
+// terminals send the same code for shift+enter and enter.
+func (m *Model) newLineKey() string {
+	if m.modifiedEnter {
+		return "shift+enter"
+	}
+	return "ctrl+j"
 }
 
 func (m *Model) updateEditor(msg tea.Msg) tea.Cmd {
@@ -116,8 +132,12 @@ func (m *Model) closeEditor() {
 func (m *Model) saveDraft() tea.Cmd {
 	body := strings.TrimSpace(m.editor.Value())
 	c := *m.draft
-	if body == "" && !c.OnLines() {
-		return m.say("The comment is empty", "Write some text, or press esc to cancel.")
+	if body == "" {
+		m.closeEditor()
+		if c.Body != "" {
+			return m.say("The comment did not change", "x deletes a comment.")
+		}
+		return nil
 	}
 	c.Body = body
 	isNew := m.store.Data.Get(c.ID) == nil

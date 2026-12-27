@@ -380,12 +380,12 @@ func (m *Model) drawEditor(c *canvas, line rect, r *row) {
 			c.put(x, line.y, end, "Press esc again to discard the text.", t.amber, true)
 			return
 		}
-		for _, h := range []hint{{"ctrl+s", "save"}, {"ctrl+o", "open $EDITOR"}, {"esc", "cancel"}} {
+		for _, h := range []hint{{"enter", "save"}, {m.newLineKey(), "new line"}, {"esc", "cancel"}, {"ctrl+o", "open $EDITOR"}} {
 			start := x
 			x = c.put(x, line.y, end, h.key+" "+h.text, t.soft, false)
 			key := h.key
 			m.onClick(rect{start, line.y, x - start, 1}, func() tea.Cmd { return m.editorPress(key) })
-			x += 4
+			x += 3
 		}
 	default:
 		c.fill(area, t.field)
@@ -403,8 +403,10 @@ func (m *Model) drawEditor(c *canvas, line rect, r *row) {
 
 func (m *Model) editorPress(key string) tea.Cmd {
 	switch key {
-	case "ctrl+s":
+	case "enter":
 		return m.saveDraft()
+	case m.newLineKey():
+		return m.newLine()
 	case "ctrl+o":
 		return m.openExternalEditor()
 	}
@@ -508,7 +510,7 @@ func (m *Model) drawHints(c *canvas, hints []hint) {
 		}
 	}
 	if m.mode == modeEdit {
-		c.put(2, y, end, "Write the comment. enter starts a new line.", t.soft, false)
+		c.put(2, y, end, "Write the comment. enter saves it, and "+m.newLineKey()+" starts a new line.", t.soft, false)
 		return
 	}
 	x := 2

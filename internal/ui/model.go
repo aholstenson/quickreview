@@ -61,9 +61,11 @@ type Model struct {
 
 	theme      *theme
 	themeKnown bool
-	width      int
-	height     int
-	now        func() time.Time
+	// modifiedEnter is true when the terminal can report shift+enter.
+	modifiedEnter bool
+	width         int
+	height        int
+	now           func() time.Time
 	// after sends a message later. Tests replace it.
 	after func(time.Duration, tea.Msg) tea.Cmd
 	// steadyCursor stops the blinking of the text cursor.
@@ -271,6 +273,9 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 			m.styleEditor()
 			m.buildPreview()
 		}
+		return nil
+	case tea.KeyboardEnhancementsMsg:
+		m.modifiedEnter = msg.SupportsKeyDisambiguation()
 		return nil
 	case tea.FocusMsg:
 		// The code can change while the user works with the agent.

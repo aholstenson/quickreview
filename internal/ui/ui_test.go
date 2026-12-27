@@ -178,7 +178,8 @@ func (a *app) keys(keys ...string) {
 		"ctrl+d": {Code: 'd', Mod: tea.ModCtrl}, "down": {Code: tea.KeyDown}, "up": {Code: tea.KeyUp},
 		"left": {Code: tea.KeyLeft}, "right": {Code: tea.KeyRight},
 		"shift+left": {Code: tea.KeyLeft, Mod: tea.ModShift}, "shift+right": {Code: tea.KeyRight, Mod: tea.ModShift},
-		"backspace": {Code: tea.KeyBackspace},
+		"backspace": {Code: tea.KeyBackspace}, "ctrl+j": {Code: 'j', Mod: tea.ModCtrl},
+		"shift+enter": {Code: tea.KeyEnter, Mod: tea.ModShift}, "alt+enter": {Code: tea.KeyEnter, Mod: tea.ModAlt},
 	}
 	for _, k := range keys {
 		msg, ok := special[k]
@@ -822,6 +823,49 @@ func TestHelpHintStays(t *testing.T) {
 	}
 }
 
+func TestEnterSavesComment(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.goTo("Retry-After")
+	a.keys("c")
+	a.want("enter save   ctrl+j new line   esc cancel")
+	a.send(tea.KeyboardEnhancementsMsg{Flags: 1})
+	a.want("enter save   shift+enter new line   esc cancel")
+	a.typed("one")
+	a.keys("shift+enter")
+	a.typed("two")
+	a.keys("ctrl+j")
+	a.typed("three")
+	a.keys("alt+enter")
+	a.click("shift+enter new line")
+	a.send(tea.PasteMsg{Content: "four\nfive"})
+	if a.mode != modeEdit {
+		t.Fatal("a new line must not save the comment")
+	}
+	a.keys("enter")
+	if a.mode != modeNormal || len(a.store.Data.Comments) != 1 {
+		t.Fatalf("enter did not save: %v", a.store.Data.Comments)
+	}
+	if got := a.store.Data.Comments[0].Body; got != "one\ntwo\nthree\n\nfour\nfive" {
+		t.Errorf("the comment is %q", got)
+	}
+
+	// Without text, enter closes the editor and changes nothing.
+	a.goTo("X-API-Key")
+	a.keys("c", "enter")
+	if a.mode != modeNormal || len(a.store.Data.Comments) != 1 {
+		t.Errorf("an empty comment was saved: %v", a.store.Data.Comments)
+	}
+	a.goTo("X-API-Key")
+	a.keys("c")
+	a.typed("k")
+	a.keys("enter", "e", "backspace", "enter")
+	a.want("The comment did not change")
+	if c := a.store.Data.Comments; len(c) != 2 || c[1].Body != "k" {
+		t.Errorf("the comments are %v", c)
+	}
+}
+
 func TestFinder(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -868,7 +912,7 @@ func TestSmallWindowKeepsEditorInView(t *testing.T) {
 	a := newApp(t, 100, 20)
 	a.goTo("Retry-After")
 	a.keys("c")
-	a.want("New comment  line 15", "ctrl+s save")
+	a.want("New comment  line 15", "enter save")
 }
 
 func TestControlCharactersAreVisible(t *testing.T) {

@@ -36,6 +36,8 @@ These keys work from the diff and from all lists:
 
 In a large branch, `pgdn` and `pgup` move one page, and `g` and `G` go to the start and the end. A scrollbar shows when the content does not fit. You can drag it.
 
+In the comment editor, `enter` saves and `shift+enter` starts a new line. `ctrl+j` and `alt+enter` also start a new line, for terminals that do not report `shift+enter`. `esc` cancels.
+
 ## Find files, commits and text
 
 Press `/` or `s` and type. It works on the panel that has the focus, so press `1`, `2`, `3` or `4` first to select a panel.
