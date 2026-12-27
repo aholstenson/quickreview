@@ -128,7 +128,7 @@ func (f *docFile) nearestNew(hunk, line int) (int, int, bool) {
 	if len(f.Hunks) == 0 {
 		return 0, 0, false
 	}
-	if hunk < 0 || line < 0 {
+	if hunk < 0 {
 		hunk, line = 0, 0
 		for i, l := range f.Hunks[0].Lines {
 			if l.Kind != diff.Context {
@@ -138,12 +138,13 @@ func (f *docFile) nearestNew(hunk, line int) (int, int, bool) {
 		}
 	}
 	lines := f.Hunks[hunk].Lines
-	for i := line; i < len(lines); i++ {
+	// The header of a hunk is before its first line.
+	for i := max(line, 0); i < len(lines); i++ {
 		if lines[i].New > 0 {
 			return hunk, i, true
 		}
 	}
-	for i := line - 1; i >= 0; i-- {
+	for i := min(line, len(lines)) - 1; i >= 0; i-- {
 		if lines[i].New > 0 {
 			return hunk, i, true
 		}

@@ -577,12 +577,44 @@ func (r *Repo) CommitDiff(ctx context.Context, c Commit) ([]diff.File, error) {
 }
 
 func (r *Repo) diff(ctx context.Context, c *command, revs ...string) ([]diff.File, error) {
+	return r.patch(ctx, c, 3, revs)
+}
+
+// WholeFile reads one file of a diff again, with all lines of the file as
+// context. It returns ErrFilesChanged when the file has no such change now.
+func (r *Repo) WholeFile(ctx context.Context, oldRev, newRev string, f *diff.File) (*diff.File, error) {
+	c := &command{env: []string{"GIT_LITERAL_PATHSPECS=1"}}
+	revs := []string{oldRev}
+	if newRev != WorkTree {
+		revs = append(revs, newRev)
+	} else if index, cleanup := r.indexWithUntracked(ctx, []string{f.Path}); index != nil {
+		defer cleanup()
+		c = index
+	}
+	// This is more than the number of lines in a file.
+	const all = 1 << 30
+	files, err := r.patch(ctx, c, all, revs, f.OldPath, f.Path)
+	if err != nil {
+		return nil, err
+	}
+	for i := range files {
+		if got := &files[i]; got.Path == f.Path && got.OldPath == f.OldPath && got.Status == f.Status {
+			return got, nil
+		}
+	}
+	return nil, ErrFilesChanged
+}
+
+// patch reads the changes with some lines of context around them. Without
+// paths, it reads all files.
+func (r *Repo) patch(ctx context.Context, c *command, contextLines int, revs []string, paths ...string) ([]diff.File, error) {
 	args := []string{
 		"diff", "--patch", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
-		"--find-renames", "--unified=3", "--inter-hunk-context=0", "--submodule=short",
+		"--find-renames", "--unified=" + strconv.Itoa(contextLines), "--inter-hunk-context=0", "--submodule=short",
 		"--src-prefix=a/", "--dst-prefix=b/",
 	}
-	out, err := r.run(ctx, c, append(append(args, revs...), "--")...)
+	args = append(append(args, revs...), "--")
+	out, err := r.run(ctx, c, append(args, paths...)...)
 	if err != nil {
 		return nil, err
 	}

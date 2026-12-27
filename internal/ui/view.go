@@ -216,9 +216,8 @@ func (m *Model) drawDiff(c *canvas, area rect) {
 			m.drawFileHeader(c, line, int(r.file), current)
 		case rowNotice:
 			c.put(line.x+gutter, line.y, line.x+line.w-1, r.text(), t.faint, false)
-		case rowHunk:
-			h := &m.doc.files[r.file].Hunks[r.hunk]
-			c.put(line.x+gutter, line.y, line.x+line.w-1, h.Header()+"  "+clean(h.Section), t.faint, false)
+		case rowHunk, rowRest:
+			m.drawGap(c, line, r, current)
 		case rowLine:
 			at := r.pos()
 			selected := at.file == selFile && at.hunk == selHunk && at.line >= selFirst && at.line <= selLast &&
@@ -532,6 +531,8 @@ func (m *Model) drawFooter(c *canvas) {
 		hints = []hint{{"n", "next comment"}, {"r", "resolve"}, {"e", "edit"}, {"x", "delete"}, {"H", "resolved"}, {"p", "preview"}, {"?", "help"}}
 	case m.find.text[panelDiff] != "":
 		hints = []hint{{"n", "next match"}, {"N", "previous match"}, {"/", "new search"}, {"esc", "clear search"}, {"c", "comment"}, {"f", "flag"}, {"?", "help"}}
+	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].isGap():
+		hints = []hint{{"enter", "show more lines"}, {"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"space", "viewed"}, {"o", "open in editor"}, {"u", "uncommitted"}, {"?", "help"}}
 	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].kind == rowFile:
 		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"enter", "fold"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"?", "help"}}
 	default:

@@ -13,10 +13,12 @@ import (
 // position describes the item under the cursor, to find it again when the rows
 // change.
 type position struct {
-	valid   bool
-	row     row
-	path    string
-	line    diff.Line
+	valid bool
+	row   row
+	path  string
+	line  diff.Line
+	// gap has the hidden lines when the cursor is on a gap.
+	gap     diff.Range
 	screenY int
 }
 
@@ -29,6 +31,9 @@ func (m *Model) position() position {
 		p.path = f.Path
 		if p.row.hunk >= 0 && p.row.line >= 0 && int(p.row.hunk) < len(f.Hunks) && int(p.row.line) < len(f.Hunks[p.row.hunk].Lines) {
 			p.line = f.Hunks[p.row.hunk].Lines[p.row.line]
+		}
+		if p.row.isGap() {
+			p.gap = f.gapAt(&p.row)
 		}
 	}
 	return p
@@ -71,11 +76,23 @@ func (m *Model) restore(p position) {
 		switch r.kind {
 		case rowFile:
 			consider(i, 1)
+		case rowHunk, rowRest:
+			if p.row.isGap() && r.isGap() && p.gap.Overlaps(f.gapAt(r)) {
+				consider(i, 1<<30)
+			}
 		case rowLine:
+			l := &f.Hunks[r.hunk].Lines[r.line]
+			if p.row.isGap() && l.Old > 0 {
+				// The gap is open now. Its first line is the best place.
+				score := 1<<20 - min(abs(int(l.Old)-p.gap.From), 1<<18)
+				if p.gap.Overlaps(diff.Range{From: int(l.Old), To: int(l.Old)}) {
+					score += 1 << 21
+				}
+				consider(i, score)
+			}
 			if p.line.Kind == 0 {
 				continue
 			}
-			l := &f.Hunks[r.hunk].Lines[r.line]
 			dist := abs(int(l.New - p.line.New))
 			if p.line.Kind == diff.Removed || l.Kind == diff.Removed {
 				dist = abs(int(l.Old - p.line.Old))

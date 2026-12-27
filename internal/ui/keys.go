@@ -247,6 +247,8 @@ func (m *Model) diffKey(key string) tea.Cmd {
 			return m.edit(*m.store.Data.Get(r.note()))
 		case rowLine:
 			return m.commentOnLines()
+		case rowHunk, rowRest:
+			m.openGap(&r)
 		}
 	}
 	return nil
@@ -361,6 +363,9 @@ func (m *Model) toggleFold(file int) {
 	if file < len(m.doc.files) {
 		f := m.doc.files[file]
 		m.folded[f.fingerprint] = !m.isFolded(f)
+		if m.isFolded(f) && len(f.opened) > 0 {
+			m.setOpened(f, nil)
+		}
 		m.selection = nil
 		m.rebuild()
 	}
@@ -398,6 +403,8 @@ func (m *Model) commentOnLines() tea.Cmd {
 				return m.commentOnFile(int(r.file))
 			case rowNote:
 				return m.edit(*m.store.Data.Get(r.note()))
+			case rowHunk, rowRest:
+				return m.say("No line here", "enter shows the hidden lines.")
 			}
 		}
 		return nil

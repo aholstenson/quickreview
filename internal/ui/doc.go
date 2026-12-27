@@ -46,8 +46,18 @@ type document struct {
 	byPath, byOldPath map[string]int
 }
 
+// docFile is a file with the lines that the screen shows.
 type docFile struct {
 	*diff.File
+	// orig is the file with the hunks from git.
+	orig *diff.File
+	// gaps has the lines that orig leaves out. It is nil until the user opens
+	// some of them. opened has the lines that the user opened.
+	gaps   diff.Gaps
+	opened []diff.Range
+	// gapsAsked is true after git started to read the gaps.
+	gapsAsked bool
+
 	added, removed, uncommitted int
 	fingerprint                 string
 	// mixedEndings is true when only some lines end with a carriage return.
@@ -87,9 +97,14 @@ func newDocument(files []diff.File, oldRev, newRev string, commit *git.Commit) *
 }
 
 func newDocFile(file *diff.File) *docFile {
-	f := &docFile{File: file}
+	f := &docFile{File: file, orig: file, fingerprint: file.Fingerprint()}
+	f.measure()
+	return f
+}
+
+// measure sets the values that depend on the lines on the screen.
+func (f *docFile) measure() {
 	f.added, f.removed, f.uncommitted = f.Stats()
-	f.fingerprint = f.Fingerprint()
 	crlf, lf := false, false
 	for _, h := range f.Hunks {
 		for _, l := range h.Lines {
@@ -106,7 +121,6 @@ func newDocFile(file *diff.File) *docFile {
 			f.longest = max(f.longest, cleanLen(f.lineText(hi, li)))
 		}
 	}
-	return f
 }
 
 // lineText returns the text of a line without its ending. It keeps the carriage
@@ -166,6 +180,8 @@ func (d *documents) part(p part) **document {
 type keepParts struct {
 	// screen is the part that is on the screen.
 	screen part
+	// display is for the part on the screen.
+	display display
 	// lines is the largest size of a part that stays when it is not on the
 	// screen.
 	lines int
@@ -275,7 +291,11 @@ const (
 	rowText
 	rowFile
 	rowNotice
+	// rowHunk is the header of a hunk, and rowRest is the row after the last
+	// hunk. When there are hidden lines at this place, the cursor can stay here
+	// to open them.
 	rowHunk
+	rowRest
 	rowLine
 	rowNote
 	rowEditor
@@ -287,7 +307,8 @@ const (
 type row struct {
 	file, hunk, line int32
 	sub              int32
-	// from and to select the part of a long line. to can be after the end.
+	// from and to select the part of a long line. to can be after the end. For
+	// rowHunk and rowRest, to is the number of hidden lines, or unknownLines.
 	from, to int32
 	kind     rowKind
 	extra    *rowExtra
@@ -319,8 +340,11 @@ func (r *row) pos() linePos { return linePos{int(r.file), int(r.hunk), int(r.lin
 
 // stop is true for rows where the cursor can stay.
 func (r *row) stop() bool {
-	return r.sub == 0 && (r.kind == rowFile || r.kind == rowLine || r.kind == rowNote)
+	return r.sub == 0 && (r.kind == rowFile || r.kind == rowLine || r.kind == rowNote || r.isGap())
 }
+
+// isGap is true for a row that stands for hidden lines.
+func (r *row) isGap() bool { return (r.kind == rowHunk || r.kind == rowRest) && r.to != 0 }
 
 func (r *row) sameItem(o *row) bool {
 	return r.kind == o.kind && r.file == o.file && r.hunk == o.hunk && r.line == o.line && r.note() == o.note()
@@ -396,7 +420,7 @@ func buildRows(d *document, o rowOptions) *rowSet {
 		total += 4
 		if !isFolded[fi] {
 			for hi := range f.Hunks {
-				total += len(f.Hunks[hi].Lines) + 2
+				total += len(f.Hunks[hi].Lines) + 3
 			}
 		}
 	}
@@ -475,7 +499,7 @@ func buildRows(d *document, o rowOptions) *rowSet {
 			if hi > 0 {
 				add(row{kind: rowGap, file: int32(fi)})
 			}
-			add(row{kind: rowHunk, file: int32(fi), hunk: int32(hi)})
+			add(row{kind: rowHunk, file: int32(fi), hunk: int32(hi), line: -1, to: f.hidden(hi)})
 			for li := range h.Lines {
 				r := row{kind: rowLine, file: int32(fi), hunk: int32(hi), line: int32(li), to: math.MaxInt32}
 				if f.longest <= textWidth || len(h.Lines[li].Text) <= textWidth && cleanLen(f.lineText(hi, li)) <= textWidth {
@@ -498,6 +522,11 @@ func buildRows(d *document, o rowOptions) *rowSet {
 				if noted[fi] {
 					addNotes(linePos{fi, hi, li})
 				}
+			}
+		}
+		if last := len(f.Hunks) - 1; last >= 0 {
+			if n := f.hidden(last + 1); n != 0 {
+				add(row{kind: rowRest, file: int32(fi), hunk: int32(last), line: int32(len(f.Hunks[last].Lines)), to: n})
 			}
 		}
 	}

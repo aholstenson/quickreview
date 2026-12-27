@@ -83,6 +83,7 @@ type Model struct {
 	reload  bool
 	loadErr error
 
+	display         display
 	hideUncommitted bool
 	hideResolved    bool
 	scope           scope
@@ -205,7 +206,7 @@ func (m *Model) Init() tea.Cmd {
 func (m *Model) load() tea.Cmd {
 	m.loading = true
 	ctx, repo, base := m.ctx, m.repo, m.opts.Base
-	keep := keepParts{screen: m.part(), lines: m.smallPart}
+	keep := keepParts{screen: m.part(), display: m.display, lines: m.smallPart}
 	if m.snap != nil {
 		return func() tea.Msg { return readBranch(ctx, repo, base, keep, nil) }
 	}
@@ -277,6 +278,9 @@ func readBranch(ctx context.Context, repo *git.Repo, from string, keep keepParts
 		}
 	}
 	msg.docs = newDocuments(msg.snap, keep)
+	if doc := *msg.docs.part(keep.screen); doc != nil {
+		doc.prepare(ctx, repo, keep.display)
+	}
 	msg.anchored = review.Reanchor(msg.store.Data.Comments, source(ctx, repo, msg.snap, msg.store.Data.Comments))
 	go warmLanguages(msg.anchored)
 	return msg
@@ -364,7 +368,8 @@ func source(ctx context.Context, repo *git.Repo, s *git.Snapshot, comments []rev
 // Update handles one message.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := m.update(msg)
-	return m, tea.Batch(cmd, m.askHighlight())
+	gaps := m.showOpened()
+	return m, tea.Batch(cmd, gaps, m.askHighlight())
 }
 
 func (m *Model) update(msg tea.Msg) tea.Cmd {
@@ -405,6 +410,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.commitLoaded(msg)
 	case partMsg:
 		return m.partLoaded(msg)
+	case gapsMsg:
+		return m.gapsLoaded(msg)
 	case highlightMsg:
 		msg.file.spans = msg.spans
 		return nil
@@ -589,7 +596,7 @@ func (m *Model) loadPart(p part) tea.Cmd {
 		return nil
 	}
 	m.partLoading = true
-	ctx, repo, s := m.ctx, m.repo, m.snap
+	ctx, repo, s, show := m.ctx, m.repo, m.snap, m.display
 	return func() tea.Msg {
 		read, document := repo.CommittedDiff, committedDocument
 		switch p {
@@ -602,7 +609,9 @@ func (m *Model) loadPart(p part) tea.Cmd {
 		if err != nil {
 			return partMsg{snap: s, part: p, err: err}
 		}
-		return partMsg{snap: s, part: p, doc: document(s, files)}
+		doc := document(s, files)
+		doc.prepare(ctx, repo, show)
+		return partMsg{snap: s, part: p, doc: doc}
 	}
 }
 
@@ -653,7 +662,7 @@ func (m *Model) commitLoaded(msg commitMsg) tea.Cmd {
 
 func (m *Model) loadCommit(c git.Commit) tea.Cmd {
 	m.commitLoading = c.Hash
-	ctx, repo := m.ctx, m.repo
+	ctx, repo, show := m.ctx, m.repo, m.display
 	return func() tea.Msg {
 		files, err := repo.CommitDiff(ctx, c)
 		if err != nil {
@@ -661,6 +670,7 @@ func (m *Model) loadCommit(c git.Commit) tea.Cmd {
 		}
 		d := newDocument(files, repo.Parent(c), c.Hash, &c)
 		d.at = c.Hash
+		d.prepare(ctx, repo, show)
 		return commitMsg{hash: c.Hash, doc: d}
 	}
 }
@@ -680,7 +690,7 @@ func (m *Model) setDocument(d *document) {
 			}
 		}
 		for _, f := range d.files {
-			if k := known[f.fingerprint]; k != nil && f.spans == nil && sameShape(k.File, f.File) {
+			if k := known[f.fingerprint]; k != nil && f.spans == nil && sameLines(k, f) {
 				f.spans, f.highlightAsked = k.spans, true
 			}
 		}
@@ -715,8 +725,15 @@ func (m *Model) keepOpen(old, d *document) {
 	}
 }
 
-func sameShape(a, b *diff.File) bool {
-	return slices.EqualFunc(a.Hunks, b.Hunks, func(a, b diff.Hunk) bool { return len(a.Lines) == len(b.Lines) })
+// sameLines is true when two files with the same fingerprint show the same
+// lines.
+func sameLines(a, b *docFile) bool {
+	// The fingerprint does not have the text of the opened lines.
+	texts := len(a.opened)+len(b.opened) > 0
+	return slices.EqualFunc(a.Hunks, b.Hunks, func(a, b diff.Hunk) bool {
+		return len(a.Lines) == len(b.Lines) &&
+			(!texts || slices.EqualFunc(a.Lines, b.Lines, func(a, b diff.Line) bool { return a.Text == b.Text }))
+	})
 }
 
 // rebuild makes the rows again after a change of the comments or the size, and

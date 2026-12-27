@@ -83,7 +83,7 @@ Press `enter` to keep the filter or search. Case matters only when you type a ca
 | `r` | Resolve or reopen a comment |
 | `H` | Show or hide resolved comments |
 | `space` | Mark the current file as viewed |
-| `enter` | Fold or show a file |
+| `enter` | Fold or show a file, or show hidden lines |
 | `o` | Open the file at the current line in `$VISUAL` or `$EDITOR` |
 | `p` | Preview the Markdown that `y` copies |
 | `y` | Copy new and edited comments and end the review |
@@ -117,7 +117,7 @@ In the comment editor, `enter` saves the comment, `shift+enter` (or `ctrl+j` or 
 | --- | --- |
 | Click | Select an item or a key hint |
 | Drag | Select lines |
-| Double-click | Comment, edit, or fold |
+| Double-click | Comment, edit, fold, or show hidden lines |
 | Wheel | Scroll under the pointer |
 
 ## Copied review text
@@ -154,6 +154,16 @@ The diff starts at the commit where your branch left the base branch and ends at
 - **Single commit**: Select a commit in the Commits panel to view only that commit. Press `esc` to return to all changes.
 - **Since your last review**: Press `S`, or select this row in the Commits panel, to view only what changed after you pressed `y` or `Y`.
 - **Base branch**: The default is the default branch of `origin`, then `main`, `master`, or `trunk`. Press `b` to choose a different branch, or to type a tag or commit. `quickreview` remembers your choice for each branch.
+
+## Show more context
+
+The diff shows three lines around each change. Rows with `⋯` show where lines are hidden. Move to such a row and press `enter`:
+
+- Each press shows up to 20 more lines. Between two changes, half of them come from each end.
+- You can comment on these lines too.
+- The lines stay open when the diff updates. Fold the file to hide them again.
+
+Press `o` to open the file at the current line in your editor. When you close the editor, the diff shows your changes.
 
 ## Changes since your last review
 
