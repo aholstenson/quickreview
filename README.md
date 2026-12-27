@@ -84,6 +84,7 @@ Press `enter` to keep the filter or search. Case matters only when you type a ca
 | `H` | Show or hide resolved comments |
 | `space` | Mark the current file as viewed |
 | `enter` | Fold or show a file |
+| `o` | Open the file at the current line in `$VISUAL` or `$EDITOR` |
 | `p` | Preview the Markdown that `y` copies |
 | `y` | Copy new and edited comments and end the review |
 | `Y` | Copy all open comments and end the review |

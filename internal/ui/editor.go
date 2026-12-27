@@ -2,7 +2,6 @@ package ui
 
 import (
 	"os"
-	"os/exec"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -162,13 +161,6 @@ func (m *Model) saveDraft() tea.Cmd {
 
 // openExternalEditor opens the text in the editor from the environment.
 func (m *Model) openExternalEditor() tea.Cmd {
-	name := os.Getenv("VISUAL")
-	if name == "" {
-		name = os.Getenv("EDITOR")
-	}
-	if name == "" {
-		name = "vi"
-	}
 	f, err := os.CreateTemp("", "quickreview-*.md")
 	if err != nil {
 		return m.fail(err)
@@ -181,9 +173,7 @@ func (m *Model) openExternalEditor() tea.Cmd {
 		os.Remove(f.Name())
 		return m.fail(err)
 	}
-	// The variable can contain arguments, so a shell must read it.
-	c := exec.Command("sh", "-c", name+` "$1"`, "sh", f.Name())
-	return tea.ExecProcess(c, func(err error) tea.Msg { return editedMsg{f.Name(), err} })
+	return tea.ExecProcess(editorCommand(f.Name()), func(err error) tea.Msg { return editedMsg{f.Name(), err} })
 }
 
 func (m *Model) externalEditDone(msg editedMsg) tea.Cmd {

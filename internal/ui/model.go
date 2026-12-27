@@ -423,6 +423,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.openPicker(msg)
 	case editedMsg:
 		return m.externalEditDone(msg)
+	case openedMsg:
+		return m.opened(msg)
 	case tea.MouseMsg:
 		return m.handleMouse(msg)
 	case tea.KeyPressMsg:

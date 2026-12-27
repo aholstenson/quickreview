@@ -234,7 +234,7 @@ var helpColumns = [2][]helpSection{
 			{"v", "select lines"}, {"J K", "select down, up"}, {"c", "comment on line or range"}, {"C", "comment on file"},
 			{"R", "comment on whole review"}, {"f", "flag without a comment"}, {"e x", "edit, delete"},
 			{"r", "resolve or reopen"}, {"H", "show or hide resolved"}, {"space", "mark file as viewed"},
-			{"enter", "fold or show a file"}, {"p", "preview Markdown"}, {"y", "copy new comments, end review"},
+			{"enter", "fold or show a file"}, {"o", "open file in $EDITOR"}, {"p", "preview Markdown"}, {"y", "copy new comments, end review"},
 			{"Y", "copy all, end review"},
 		}},
 		{"Mouse", []hint{

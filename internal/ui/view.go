@@ -535,7 +535,7 @@ func (m *Model) drawFooter(c *canvas) {
 	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].kind == rowFile:
 		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"enter", "fold"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"?", "help"}}
 	default:
-		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"v", "select"}, {"c", "comment"}, {"f", "flag"}, {"space", "viewed"}, {"u", "uncommitted"}, {"?", "help"}}
+		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"v", "select"}, {"c", "comment"}, {"f", "flag"}, {"space", "viewed"}, {"o", "open in editor"}, {"u", "uncommitted"}, {"?", "help"}}
 	}
 	if m.mode == modeNormal && m.selection == nil && m.hasSince() && len(hints) > 0 {
 		text := "since review"

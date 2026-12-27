@@ -118,6 +118,8 @@ func (m *Model) commonKey(key string) (tea.Cmd, bool) {
 		return m.copyReview(true), true
 	case "p":
 		m.openPreview()
+	case "o":
+		return m.openFile(), true
 	case "R":
 		return m.commentOnReview(), true
 	case "space":
