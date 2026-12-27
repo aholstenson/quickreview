@@ -1,67 +1,126 @@
 # quickreview
 
-quickreview shows the changes of your current branch in the terminal. You mark the lines that are wrong, write comments, and copy the review as Markdown for an agent.
+`quickreview` shows the changes of your current Git branch in the terminal. You review the changes an agent made, write comments on specific lines, and copy the review as Markdown to give back to the agent.
 
 ## Install
+
+You need Git 2.31 or later and Go 1.27.3 or later.
+
+Install `quickreview` with Go:
 
 ```sh
 go install github.com/aholstenson/quickreview@latest
 ```
 
-You need git 2.31 or later.
+## Quick start
 
-## Use
+Start `quickreview` in a Git repository:
 
 ```sh
 quickreview            # compare with the main branch
-quickreview develop    # compare with a different branch, tag or commit
+quickreview develop    # compare with a different branch, tag, or commit
 ```
 
-1. Read the diff. All files are in one scrolling view.
-2. Press `c` to comment on a line. Press `v` first to select more than one line. Press `f` to flag a line without text.
-3. Press `y` to copy all open comments. Paste them into your agent.
-4. When the agent is done, go back to quickreview. The new changes are there.
-5. Press `r` on each comment that is done. The next copy does not include resolved comments.
+Follow this loop to review changes with an agent:
 
-Press `?` to see all keys. The mouse also works: click, drag to select lines, double-click to comment, and scroll.
+1. Read the diff. All changed files appear in one scrolling view.
+2. Press `c` to comment on a line, `v` to select multiple lines first, or `f` to flag a line without text.
+3. Press `y` to copy all open comments as Markdown, then paste them into your agent.
+4. Return to `quickreview` when the agent finishes to see the updated changes.
+5. Press `r` on each fixed comment to mark it as resolved.
 
-## New changes
+Press `?` at any time to open the key list.
 
-quickreview looks for changes every 2 seconds, and every 10 seconds when a different window has the focus. It shows them when no file changed for 2 seconds. While an agent works without a pause, it shows them every 10 seconds. The line under the cursor stays in place.
+## Key reference
 
-The diff does not change while you write a comment, select lines or use a dialog. `ctrl+r` always reads everything again.
+The following tables list every key from the help overlay.
 
-## Move through the changes
+### Moving
 
-These keys work from the diff and from all lists:
+| Key | Action |
+| --- | --- |
+| `j`, `k`, `↑`, `↓` | Move one line |
+| `ctrl+d`, `ctrl+u` | Move half a page |
+| `g`, `G` | Go to the top or end |
+| `←`, `→`, `h`, `l` | Go to the previous or next file |
+| `shift+←`, `shift+→`, `,`, `.` | Go to the previous or next commit |
+| `D`, `d` | Go to the previous or next change |
+| `N`, `n` | Go to the previous or next comment |
 
-| Go to the previous or the next | Keys |
-|---|---|
-| File | `←` `→`, or `h` `l`, or `[` `]` |
-| Commit | `shift+←` `shift+→`, or `,` `.` |
-| Change | `D` `d`, or `{` `}` |
-| Comment, or line with the search text | `N` `n` |
+You can also use `pgdn` and `pgup` to move one page, or drag the scrollbar when it appears.
 
-In a large branch, `pgdn` and `pgup` move one page, and `g` and `G` go to the start and the end. A scrollbar shows when the content does not fit. You can drag it.
+### Finding
 
-In the comment editor, `enter` saves and `shift+enter` starts a new line. `ctrl+j` and `alt+enter` also start a new line, for terminals that do not report `shift+enter`. `esc` cancels.
+| Key | Action |
+| --- | --- |
+| `/`, `s` | Filter the focused list or search the diff |
+| `N`, `n` | Go to the previous or next match |
+| `esc` | Clear the filter or search |
 
-## Find files, commits and text
+Finding applies to the focused panel (`1`, `2`, `3`, or `4`):
 
-Press `/` or `s` and type. It works on the panel that has the focus, so press `1`, `2`, `3` or `4` first to select a panel.
+- **Files**: Filters to paths that match your text. File navigation then moves only through matching files.
+- **Commits**: Filters by commit subject, author, or the start of a commit hash. Commit navigation then moves only through matching commits.
+- **Comments**: Filters by comment text or file path.
+- **Diff**: Searches for matching text across all lines, including folded files.
 
-- **Files:** shows the files with these words in the path. The keys for the next and the previous file then go only through these files.
-- **Commits:** shows the commits with these words in the subject or the author. The start of a hash also works. The keys for the next and the previous commit then go only through these commits.
-- **Comments:** shows the comments with these words in the text or the path.
-- **Diff:** goes to the lines with this text, also in folded files. `n` and `N` go to the next and the previous line.
+Press `enter` to keep the filter or search. Case matters only when you type a capital letter.
 
-`enter` keeps the filter or the search, and `esc` clears it. The case is important only when you type a capital letter.
+### Reviewing
 
-## The copied text
+| Key | Action |
+| --- | --- |
+| `v` | Select lines |
+| `J`, `K` | Extend selection down or up |
+| `c` | Comment on a line or range |
+| `C` | Comment on the current file |
+| `R` | Comment on the whole review |
+| `f` | Flag a line without a comment |
+| `e`, `x` | Edit or delete a comment |
+| `r` | Resolve or reopen a comment |
+| `H` | Show or hide resolved comments |
+| `space` | Mark the current file as viewed |
+| `enter` | Fold or show a file |
+| `p` | Preview the review as Markdown |
+| `y` | Copy all open comments |
 
-`y` copies the open comments, and `p` shows this text first. The agent has the files, so each comment has only its place and your text:
+In the comment editor, `enter` saves the comment, `shift+enter` (or `ctrl+j` or `alt+enter`) starts a new line, `ctrl+o` opens `$VISUAL` or `$EDITOR`, and `esc` cancels.
 
-```
+### Panels
+
+| Key | Action |
+| --- | --- |
+| `tab` | Switch to the next panel |
+| `1`, `2`, `3` | Focus Files, Commits, or Comments |
+| `4` | Focus the diff |
+| `L` | Switch between a left column and a top panel |
+| `+`, `-` | Change the panel size |
+
+### Comparison
+
+| Key | Action |
+| --- | --- |
+| `b` | Choose the base branch |
+| `u` | Show or hide uncommitted changes |
+| `ctrl+r` | Reload changes |
+| `q` | Quit |
+
+### Mouse
+
+| Action | Result |
+| --- | --- |
+| Click | Select an item or a key hint |
+| Drag | Select lines |
+| Double-click | Comment, edit, or fold |
+| Wheel | Scroll under the pointer |
+
+## Copied review text
+
+`y` copies all open comments to the clipboard, and `p` previews the Markdown first. Resolved comments are left out.
+
+Because the agent already has the files, each comment contains only its location and your text:
+
+```markdown
 Add a test for two clients behind the same proxy.
 
 In `docs/limits.md`: Explain the default limit.
@@ -69,32 +128,45 @@ In `docs/limits.md`: Explain the default limit.
 At `internal/server/middleware.go` around lines 25-27: Trim the key.
 ```
 
-The code is also in the text when the agent cannot find it in the files: code that was removed, code that changed after the comment, and code that exists only in an old commit. A flag without text says "Check this."
+`quickreview` includes a code block only when the agent cannot find the code in the working tree: removed code, code that changed after you commented, or code that exists only in an old commit. A flag without text appears as `Check this.`.
 
 ## What the diff contains
 
-The diff starts at the commit where your branch left the base branch, and ends at the files on your disk.
+The diff starts at the commit where your branch left the base branch and ends at the files on disk.
 
-- **Uncommitted changes** are amber: a bar beside each line, a label on each block and a dot in the file list. This includes untracked files. `u` hides them.
-- **One commit** shows when you select it in the Commits panel. `esc` goes back to all changes.
-- **The base branch** is `main`, `master`, `trunk` or the default branch of `origin`. `b` selects a different one, and quickreview remembers it for the branch.
+- **Uncommitted changes**: Shown in amber with a bar beside each line, a label on each block, and a dot in the file list. This includes untracked files. Press `u` to hide them.
+- **Single commit**: Select a commit in the Commits panel to view only that commit. Press `esc` to return to all changes.
+- **Base branch**: The default is the default branch of `origin`, then `main`, `master`, or `trunk`. Press `b` to choose a different branch, or to type a tag or commit. `quickreview` remembers your choice for each branch.
 
-## Comments
+## Automatic updates
 
-quickreview saves the review of each branch in `.git/quickreview/`. Git does not commit this folder.
+`quickreview` checks the repository for changes every 2 seconds, and every 10 seconds when another window has focus. It updates the diff after no file changes for 2 seconds. While an agent edits files continuously, `quickreview` updates the diff every 10 seconds.
 
-When the code moves, the comments move with it. When the code of a comment changes, the comment becomes outdated: it shows the old code, and stays open until you resolve it.
+The line under your cursor stays in place during an update. The diff does not update while you write a comment, select lines, or use a dialog. Press `ctrl+r` to read everything again immediately.
 
-A comment on code that exists only in an old commit stays with that commit.
+## Comments and where they are saved
+
+`quickreview` saves the review for each branch under `.git/quickreview/`. Git does not commit this directory.
+
+When code moves, comments move with it. When the code for a comment changes, the comment becomes outdated, shows the old code, and stays open until you resolve it. A comment on code that exists only in an old commit stays on that commit.
 
 ## Viewed files
 
-`space` marks a file as viewed and folds it. The mark goes away when the change in that file is different.
+Press `space` to mark a file as viewed and fold it. The viewed mark clears automatically if the change in that file changes.
 
-## Settings
+## Settings and command-line flags
 
-- `L` changes between a column on the left and a panel at the top. `+` and `-` change the size. quickreview remembers both.
-- `--theme light` or `--theme dark` sets the colors. The default follows the background of the terminal.
-- `ctrl+o` in a comment opens `$VISUAL` or `$EDITOR`.
+`quickreview` remembers your layout settings (column or top panel, and panel size).
 
-In tmux, set `focus-events on`, so that the changes are there immediately when you return to the pane. In an SSH session, the terminal must permit programs to write to the clipboard.
+You can pass these command-line flags:
+
+| Flag | Description |
+| --- | --- |
+| `--theme` | Color theme: `auto`, `light`, or `dark`. Default is `auto`, which follows your terminal background. |
+| `--version` | Print the version and exit. |
+
+## tmux and SSH notes
+
+In `tmux`, set `focus-events on` so `quickreview` detects changes immediately when you return to the pane.
+
+In an SSH session, your terminal must allow programs to write to the clipboard.
