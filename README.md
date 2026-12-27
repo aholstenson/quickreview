@@ -1,0 +1,54 @@
+# quickreview
+
+quickreview shows the changes of your current branch in the terminal. You mark the lines that are wrong, write comments, and copy the review as Markdown for an agent.
+
+## Install
+
+```sh
+go install github.com/aholstenson/quickreview@latest
+```
+
+You need git 2.31 or later.
+
+## Use
+
+```sh
+quickreview            # compare with the main branch
+quickreview develop    # compare with a different branch, tag or commit
+```
+
+1. Read the diff. All files are in one scrolling view.
+2. Press `c` to comment on a line. Press `v` first to select more than one line. Press `f` to flag a line without text.
+3. Press `y` to copy all open comments. Paste them into your agent.
+4. When the agent is done, go back to quickreview. It reads the changes again when the window gets the focus, or when you press `ctrl+r`.
+5. Press `r` on each comment that is done. The next copy does not include resolved comments.
+
+Press `?` to see all keys. The mouse also works: click, drag to select lines, double-click to comment, and scroll.
+
+## What the diff contains
+
+The diff starts at the commit where your branch left the base branch, and ends at the files on your disk.
+
+- **Uncommitted changes** are amber: a bar beside each line, a label on each block and a dot in the file list. This includes untracked files. `u` hides them.
+- **One commit** shows when you select it in the Commits panel. `esc` goes back to all changes.
+- **The base branch** is `main`, `master`, `trunk` or the default branch of `origin`. `b` selects a different one, and quickreview remembers it for the branch.
+
+## Comments
+
+quickreview saves the review of each branch in `.git/quickreview/`. Git does not commit this folder.
+
+When the code moves, the comments move with it. When the code of a comment changes, the comment becomes outdated: it shows the old code, and stays open until you resolve it.
+
+A comment on code that exists only in an old commit stays with that commit.
+
+## Viewed files
+
+`space` marks a file as viewed and folds it. The mark goes away when the change in that file is different.
+
+## Settings
+
+- `L` changes between a column on the left and a panel at the top. `+` and `-` change the size. quickreview remembers both.
+- `--theme light` or `--theme dark` sets the colors. The default follows the background of the terminal.
+- `ctrl+o` in a comment opens `$VISUAL` or `$EDITOR`.
+
+In tmux, set `focus-events on` to read the changes again when you return to the pane. In an SSH session, the terminal must permit programs to write to the clipboard.
