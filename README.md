@@ -20,7 +20,7 @@ quickreview develop    # compare with a different branch, tag or commit
 1. Read the diff. All files are in one scrolling view.
 2. Press `c` to comment on a line. Press `v` first to select more than one line. Press `f` to flag a line without text.
 3. Press `y` to copy all open comments. Paste them into your agent.
-4. When the agent is done, go back to quickreview. It reads the changes again when the window gets the focus, or when you press `ctrl+r`.
+4. When the agent is done, go back to quickreview. When the window gets the focus, it looks for changes and reads them. `ctrl+r` always reads everything again.
 5. Press `r` on each comment that is done. The next copy does not include resolved comments.
 
 Press `?` to see all keys. The mouse also works: click, drag to select lines, double-click to comment, and scroll.

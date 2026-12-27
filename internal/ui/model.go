@@ -75,6 +75,8 @@ type Model struct {
 	snap    *git.Snapshot
 	store   *review.Store
 	loading bool
+	// state is the state of the repository before the last good load.
+	state git.State
 	// reload is true when a new load must start after the current load.
 	reload  bool
 	loadErr error
@@ -161,6 +163,7 @@ func New(ctx context.Context, repo *git.Repo, opts Options) *Model {
 
 type loadedMsg struct {
 	snap     *git.Snapshot
+	state    git.State
 	docs     documents
 	store    *review.Store
 	anchored []review.Comment
@@ -191,11 +194,15 @@ func (m *Model) Init() tea.Cmd {
 }
 
 // load reads the branch, and moves the comments to the new lines.
-func (m *Model) load() tea.Cmd {
+func (m *Model) load() tea.Cmd { return m.loadFrom(git.State{}) }
+
+// loadFrom loads the branch. state is from before the load, or empty when it
+// is not known.
+func (m *Model) loadFrom(state git.State) tea.Cmd {
 	m.loading = true
 	ctx, repo, base := m.ctx, m.repo, m.opts.Base
 	return func() tea.Msg {
-		var msg loadedMsg
+		msg := loadedMsg{state: state}
 		branch, detached, err := repo.CurrentBranch(ctx)
 		if err == nil {
 			if msg.store, msg.err = review.OpenStore(repo.CommonDir, branch, detached); msg.err != nil {
@@ -310,7 +317,17 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return nil
 	case tea.FocusMsg:
 		// The code can change while the user works with the agent.
-		return m.refresh()
+		return m.refreshChanged()
+	case checkedMsg:
+		m.loading = false
+		if m.reload {
+			m.reload = false
+			return m.load()
+		}
+		if msg.changed {
+			return m.loadFrom(msg.state)
+		}
+		return nil
 	case loadedMsg:
 		return m.loaded(msg)
 	case commitMsg:
@@ -359,6 +376,26 @@ func (m *Model) refresh() tea.Cmd {
 	return m.load()
 }
 
+// checkedMsg tells if the repository changed after the last load.
+type checkedMsg struct {
+	changed bool
+	state   git.State
+}
+
+// refreshChanged reads the repository again only when it changed. The terminal
+// gets the focus often, and a load of a large branch uses much time.
+func (m *Model) refreshChanged() tea.Cmd {
+	if m.loading || m.snap == nil {
+		return m.refresh()
+	}
+	m.loading = true
+	ctx, repo, old, base, same := m.ctx, m.repo, m.state, m.snap.Base, m.store.Unchanged()
+	return func() tea.Msg {
+		state := repo.State(ctx, base)
+		return checkedMsg{changed: !same() || !state.SameAs(old), state: state}
+	}
+}
+
 func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 	m.loading = false
 	var next tea.Cmd
@@ -379,7 +416,7 @@ func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 		m.scope = scope{}
 		m.commitDocs = map[string]*document{}
 	}
-	m.snap, m.docs, m.store = msg.snap, msg.docs, msg.store
+	m.snap, m.state, m.docs, m.store = msg.snap, msg.state, msg.docs, msg.store
 	m.branchFileRows = treeHeight(m.snap.All)
 	// The user can save a comment while the load runs. The store in the message
 	// does not have that comment.

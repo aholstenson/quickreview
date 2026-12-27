@@ -1,6 +1,7 @@
 package review
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,8 @@ const dataVersion = 1
 // Store saves the review of one branch in the git folder.
 type Store struct {
 	path string
+	// raw is the content of the file for Data.
+	raw  []byte
 	Data Data
 }
 
@@ -45,6 +48,7 @@ func OpenStore(gitDir, branch string, detached bool) (*Store, error) {
 func (s *Store) Reload() error {
 	raw, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
+		s.raw = nil
 		return nil
 	}
 	if err != nil {
@@ -58,8 +62,21 @@ func (s *Store) Reload() error {
 		return fmt.Errorf("a newer version of quickreview wrote %s", s.path)
 	}
 	d.Branch = s.Data.Branch
-	s.Data = d
+	s.Data, s.raw = d, raw
 	return nil
+}
+
+// Unchanged returns a function that is true when the file on disk is the same
+// as Data now. The function can run at the same time as other methods.
+func (s *Store) Unchanged() func() bool {
+	path, want := s.path, s.raw
+	return func() bool {
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return want == nil
+		}
+		return err == nil && bytes.Equal(raw, want)
+	}
 }
 
 // Update reads the file again, applies the change and saves the result. This
@@ -84,11 +101,16 @@ func (s *Store) Update(change func(*Data)) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(append(raw, '\n'))
+	raw = append(raw, '\n')
+	_, err = tmp.Write(raw)
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), s.path)
+	if err := os.Rename(tmp.Name(), s.path); err != nil {
+		return err
+	}
+	s.raw = raw
+	return nil
 }
 
 // Get returns the comment with an ID, or nil.

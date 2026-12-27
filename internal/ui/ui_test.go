@@ -1232,3 +1232,58 @@ func TestColorsOfLongLine(t *testing.T) {
 		t.Errorf("got %d parts", len(colors[0][0]))
 	}
 }
+
+// TestFocusLoadsOnlyChanges compares the snapshots: each load makes a new one.
+func TestFocusLoadsOnlyChanges(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	// The state of a file is certain only some time after its last change.
+	time.Sleep(2200 * time.Millisecond)
+	a.send(tea.FocusMsg{})
+	loads := func(name string, want bool, do func()) {
+		t.Helper()
+		before := a.snap
+		do()
+		if got := a.snap != before; got != want {
+			t.Errorf("%s: load is %v, want %v", name, got, want)
+		}
+		if a.loading {
+			t.Errorf("%s: the load did not end", name)
+		}
+	}
+	focus := func() { a.send(tea.FocusMsg{}) }
+	loads("no change", false, focus)
+	a.goTo("Retry-After")
+	a.comment("Round up")
+	loads("own comment", false, focus)
+	loads("ctrl+r", true, func() { a.send(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}) })
+	loads("after ctrl+r", true, focus)
+	loads("no change again", false, focus)
+
+	// ctrl+r during the check must not get lost.
+	loads("ctrl+r during the check", true, func() {
+		check := a.refreshChanged()
+		a.send(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+		a.run(check)
+	})
+	focus()
+
+	// A second program changes the review.
+	b := &app{t: t, dir: a.dir}
+	b.start(144, 60)
+	b.goTo("X-API-Key")
+	b.comment("Trim the key")
+	loads("comment of a second program", true, focus)
+	a.want("Trim the key")
+
+	loads("edit", true, func() {
+		a.write("internal/server/middleware.go", strings.Replace(middlewareWork, retryLine, "retryAfter(w, wait)", 1))
+		focus()
+	})
+	a.want("retryAfter(w, wait)", "Outdated comment")
+	loads("commit", true, func() {
+		a.git("commit", "-q", "-a", "-m", "Use a helper")
+		focus()
+	})
+	a.want("Use a helper")
+}
