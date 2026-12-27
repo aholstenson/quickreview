@@ -57,10 +57,16 @@ type Options struct {
 
 // Model is the state of the program.
 type Model struct {
-	ctx      context.Context
-	repo     *git.Repo
-	opts     Options
-	settings Settings
+	ctx  context.Context
+	repo *git.Repo
+	// next is the repository for the branch that the user switches to. It
+	// replaces repo when its changes are there.
+	next *git.Repo
+	// startRoot is the worktree where the program started. The base from the
+	// command line is only for this worktree.
+	startRoot string
+	opts      Options
+	settings  Settings
 
 	theme      *theme
 	themeKnown bool
@@ -151,7 +157,7 @@ type hit struct {
 // New returns the start state.
 func New(ctx context.Context, repo *git.Repo, opts Options) *Model {
 	m := &Model{
-		ctx: ctx, repo: repo, opts: opts, settings: opts.Settings,
+		ctx: ctx, repo: repo, startRoot: repo.Root, opts: opts, settings: opts.Settings,
 		theme: &darkTheme, now: time.Now, loading: true,
 		commitDocs: map[string]*document{}, folded: map[string]bool{},
 		focus: panelDiff, smallPart: smallPart,
@@ -172,6 +178,8 @@ type loadedMsg struct {
 	// scheduled is true when the user did not ask for the load.
 	scheduled bool
 
+	// repo is the repository that the load read.
+	repo     *git.Repo
 	snap     *git.Snapshot
 	docs     documents
 	store    *review.Store
@@ -205,7 +213,14 @@ func (m *Model) Init() tea.Cmd {
 // load reads the branch, and moves the comments to the new lines.
 func (m *Model) load() tea.Cmd {
 	m.loading = true
-	ctx, repo, base := m.ctx, m.repo, m.opts.Base
+	ctx, repo := m.ctx, m.repo
+	if m.next != nil {
+		repo = m.next
+	}
+	base := ""
+	if m.atStart(repo) {
+		base = m.opts.Base
+	}
 	keep := keepParts{screen: m.part(), display: m.display, lines: m.smallPart}
 	if m.snap != nil {
 		return func() tea.Msg { return readBranch(ctx, repo, base, keep, nil) }
@@ -230,6 +245,9 @@ func (m *Model) load() tea.Cmd {
 	}
 }
 
+// atStart is true for the worktree where the program started.
+func (m *Model) atStart(repo *git.Repo) bool { return repo.OnDisk() && repo.Root == m.startRoot }
+
 // outlineMsg has the parts of the branch that git reads quickly.
 type outlineMsg struct {
 	snap  *git.Snapshot
@@ -242,7 +260,7 @@ type outlineMsg struct {
 // readBranch loads the branch. When outline is not nil, it gets the first parts
 // before the load ends.
 func readBranch(ctx context.Context, repo *git.Repo, from string, keep keepParts, outline func(outlineMsg)) loadedMsg {
-	var msg loadedMsg
+	msg := loadedMsg{repo: repo}
 	base := from
 	branch, detached, err := repo.CurrentBranch(ctx)
 	if err == nil {
@@ -426,6 +444,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.reviewed(msg)
 	case baseMsg:
 		return m.baseLoaded(msg)
+	case reviewMsg:
+		return m.reviewOpened(msg)
 	case branchesMsg:
 		return m.openPicker(msg)
 	case editedMsg:
@@ -464,6 +484,23 @@ func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 		m.reload = false
 		next = m.load()
 	}
+	switched := msg.repo != m.repo
+	if switched {
+		if msg.repo != m.next {
+			// The user selected a different branch during the load.
+			return next
+		}
+		m.next = nil
+		if msg.err != nil {
+			return tea.Batch(next, m.fail(msg.err))
+		}
+		if m.draft != nil || m.mode == modeDelete {
+			// The comment belongs to the branch on the screen.
+			return tea.Batch(next, m.say("Still on "+clean(m.snap.Branch), "Finish the comment, then press B again."))
+		}
+		m.leaveBranch()
+		m.repo = msg.repo
+	}
 	if msg.scheduled && m.busy() {
 		// The user started to work during the load. A later check finds the
 		// changes again.
@@ -480,7 +517,7 @@ func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 		}
 		return tea.Batch(next, m.fail(msg.err))
 	}
-	first := m.snap == nil || m.partial()
+	first := m.snap == nil || m.partial() || switched
 	m.loadErr = nil
 	if !first && m.snap.Branch != msg.snap.Branch {
 		m.scope = scope{}
@@ -852,7 +889,10 @@ func (m *Model) showToast(t toast, d time.Duration) tea.Cmd {
 }
 
 type pickerState struct {
-	input    textinput.Model
+	input textinput.Model
+	// review is true when the user selects the branch to review, and false for
+	// the base.
+	review   bool
 	branches []git.Branch
 	cursor   int
 }

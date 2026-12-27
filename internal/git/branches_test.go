@@ -106,3 +106,72 @@ func TestSortBranches(t *testing.T) {
 		t.Errorf("base: got %v, want %v", got, want)
 	}
 }
+
+func TestBranchWithoutCheckout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.write("a.txt", "one\n")
+	f.write("b.txt", "one\n")
+	f.commit("Start")
+	f.git("checkout", "-q", "-b", "topic")
+	f.write("a.txt", "one\ntwo\n")
+	f.commit("Change a")
+	f.git("checkout", "-q", "main")
+	// The files on disk must have no effect.
+	f.write("a.txt", "disk\n")
+	f.write("b.txt", "disk\n")
+	f.write("new.txt", "disk\n")
+
+	r := f.open().WithBranch("refs/heads/topic")
+	load := func(p Point) *Snapshot {
+		t.Helper()
+		s, err := r.LoadWithOutline(ctx, "", p, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := load(Point{})
+	if s.Branch != "topic" || s.Detached || s.Base != "main" || len(s.Commits) != 1 || len(s.Work) != 0 {
+		t.Fatalf("got %+v", s)
+	}
+	if len(s.All) != 1 || s.All[0].Path != "a.txt" || s.All[0].Uncommitted {
+		t.Errorf("got the files %+v", s.All)
+	}
+	if text, ok := r.Content(ctx, WorkTree, "a.txt"); !ok || text != "one\ntwo\n" {
+		t.Errorf("got the content %q", text)
+	}
+	if whole, err := r.WholeFile(ctx, s.MergeBase, WorkTree, &s.All[0]); err != nil || len(whole.Hunks[0].Lines) != 2 {
+		t.Errorf("got the whole file %+v, %v", whole, err)
+	}
+	if files, err := r.WorkDiff(ctx, s); err != nil || len(files) != 0 {
+		t.Errorf("got the uncommitted files %+v, %v", files, err)
+	}
+	if !r.State(ctx, "main").SameAs(s.State) {
+		t.Error("the state changed without a change")
+	}
+	p, err := r.SavePoint(ctx, "branch-topic", s)
+	if err != nil || p.Tree != f.git("rev-parse", "topic^{tree}") {
+		t.Fatalf("got the point %+v, %v", p, err)
+	}
+
+	f.git("stash", "-q", "-u")
+	f.git("checkout", "-q", "topic")
+	f.write("b.txt", "two\n")
+	f.commit("Change b")
+	f.git("checkout", "-q", "main")
+	if r.State(ctx, "main").Looks(s.State) {
+		t.Error("the state does not show the new commit")
+	}
+	if _, err := r.SavePoint(ctx, "branch-topic", s); err != ErrFilesChanged {
+		t.Errorf("got the error %v", err)
+	}
+	if s := load(p); s.SinceErr != nil || len(s.Since) != 1 || s.Since[0].Path != "b.txt" {
+		t.Errorf("got the changes since the review %+v, %v", s.Since, s.SinceErr)
+	}
+	f.git("branch", "-D", "topic")
+	if _, err := r.Load(ctx, "main"); err == nil {
+		t.Error("want an error for a branch that is gone")
+	}
+}

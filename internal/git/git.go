@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,7 +22,8 @@ import (
 	"github.com/aholstenson/quickreview/internal/diff"
 )
 
-// WorkTree is the revision name for the files on disk.
+// WorkTree is the revision name for the files on disk. For a branch that is not
+// checked out, it is the last commit.
 const WorkTree = ""
 
 // Repo is a git repository with a working tree.
@@ -32,6 +34,10 @@ type Repo struct {
 	CommonDir string
 	gitDir    string
 	emptyTree string
+	// ref is the full name of the branch to read when it is not checked out.
+	// The last commit of the branch then replaces the files on disk. It is
+	// empty for the branch of the working tree.
+	ref string
 	// slots limits the number of git commands that run at the same time.
 	slots chan struct{}
 }
@@ -114,6 +120,30 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 	return r, nil
 }
 
+// WithBranch returns a repository that reads a branch without a checkout. ref
+// is the full name of the branch.
+func (r *Repo) WithBranch(ref string) *Repo {
+	other := *r
+	other.ref = ref
+	if _, err := os.Stat(r.Root); err != nil {
+		// The worktree is gone. The commits are also in the shared folder.
+		other.Root = r.CommonDir
+	}
+	return &other
+}
+
+// OnDisk is false when the reviewed branch is not checked out. There are then
+// no uncommitted changes, and the files on disk are from a different branch.
+func (r *Repo) OnDisk() bool { return r.ref == "" }
+
+// tip returns the revision of the last commit on the reviewed branch.
+func (r *Repo) tip() string { return cmp.Or(r.ref, "HEAD") }
+
+// shortRef returns the name of a branch without the folder of the reference.
+func shortRef(ref string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(ref, "refs/heads/"), "refs/remotes/")
+}
+
 type command struct {
 	env   []string
 	stdin io.Reader
@@ -161,6 +191,9 @@ func (r *Repo) resolve(ctx context.Context, rev string) (string, bool) {
 
 // CurrentBranch returns the branch name, or the short hash of a detached HEAD.
 func (r *Repo) CurrentBranch(ctx context.Context) (name string, detached bool, err error) {
+	if r.ref != "" {
+		return shortRef(r.ref), false, nil
+	}
 	if out, err := r.run(ctx, nil, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
 		return strings.TrimSpace(out), false, nil
 	}
@@ -190,6 +223,7 @@ func (r *Repo) refs(ctx context.Context) (refs, error) {
 		return refs{}, err
 	}
 	all := refs{text: out, names: map[string]bool{}}
+	ref, refHash := "", ""
 	for line := range strings.Lines(out) {
 		fields := strings.Split(strings.TrimSuffix(line[1:], "\n"), " ")
 		if len(fields) != 3 {
@@ -200,9 +234,18 @@ func (r *Repo) refs(ctx context.Context) (refs, error) {
 		if line[0] == '*' {
 			all.branch, all.head = strings.TrimPrefix(name, "refs/heads/"), hash
 		}
+		if name == r.ref {
+			ref, refHash = name, hash
+		}
 		if name == "refs/remotes/origin/HEAD" {
 			all.origin = strings.TrimPrefix(target, "refs/remotes/origin/")
 		}
+	}
+	if r.ref != "" {
+		if ref == "" {
+			return refs{}, fmt.Errorf("the branch %s is gone", shortRef(r.ref))
+		}
+		all.branch, all.head = shortRef(ref), refHash
 	}
 	return all, nil
 }
@@ -219,7 +262,7 @@ func (all *refs) mainBranch() string {
 }
 
 // defaultBase finds the main branch. When the local and the remote branch both
-// exist, it returns the one that is nearest to HEAD.
+// exist, it returns the one that is nearest to the reviewed branch.
 func (r *Repo) defaultBase(ctx context.Context, all refs, current string) (string, error) {
 	name := all.mainBranch()
 	if name == "" {
@@ -228,6 +271,8 @@ func (r *Repo) defaultBase(ctx context.Context, all refs, current string) (strin
 	remote, local := all.names["refs/remotes/origin/"+name], all.names["refs/heads/"+name]
 	switch {
 	case !remote:
+		return name, nil
+	case current == "origin/"+name && local:
 		return name, nil
 	case !local || name == current:
 		// On the main branch, the remote branch shows the commits that are not
@@ -238,7 +283,7 @@ func (r *Repo) defaultBase(ctx context.Context, all refs, current string) (strin
 	var wg sync.WaitGroup
 	for i, ref := range []string{"refs/remotes/origin/" + name, "refs/heads/" + name} {
 		wg.Go(func() {
-			out, err := r.run(ctx, nil, "rev-list", "--count", ref+"..HEAD")
+			out, err := r.run(ctx, nil, "rev-list", "--count", ref+".."+r.tip())
 			if counts[i], _ = strconv.Atoi(strings.TrimSpace(out)); err != nil {
 				counts[i] = math.MaxInt
 			}
@@ -331,7 +376,7 @@ func (r *Repo) mergeBase(ctx context.Context, base, branch, head string) (commit
 
 // CheckBase returns an error when Load cannot use the base.
 func (r *Repo) CheckBase(ctx context.Context, base string) error {
-	head, ok := r.resolve(ctx, "HEAD")
+	head, ok := r.resolve(ctx, r.tip())
 	if !ok {
 		return nil
 	}
@@ -464,7 +509,7 @@ func (r *Repo) outline(ctx context.Context, s Snapshot, tree func() workTree, sh
 // untracked files.
 func (r *Repo) changedFiles(ctx context.Context, revs ...string) ([]diff.File, error) {
 	args := []string{"diff", "--raw", "-z", "--no-ext-diff", "--no-textconv", "--no-relative", "--find-renames"}
-	out, err := r.run(ctx, nil, append(append(args, revs...), "--")...)
+	out, err := r.run(ctx, nil, append(append(args, r.compare(revs)...), "--")...)
 	if err != nil {
 		return nil, err
 	}
@@ -569,6 +614,22 @@ func (r *Repo) CommitDiff(ctx context.Context, c Commit) ([]diff.File, error) {
 	return files, err
 }
 
+// compare adds the last commit of the reviewed branch when git would compare one
+// revision with the files on disk, but the branch is not there. revs can also
+// have options.
+func (r *Repo) compare(revs []string) []string {
+	n := 0
+	for _, rev := range revs {
+		if !strings.HasPrefix(rev, "-") {
+			n++
+		}
+	}
+	if r.OnDisk() || n != 1 {
+		return revs
+	}
+	return append(slices.Clone(revs), r.ref)
+}
+
 func (r *Repo) diff(ctx context.Context, c *command, revs ...string) ([]diff.File, error) {
 	return r.patch(ctx, c, 3, revs)
 }
@@ -580,9 +641,11 @@ func (r *Repo) WholeFile(ctx context.Context, oldRev, newRev string, f *diff.Fil
 	revs := []string{oldRev}
 	if newRev != WorkTree {
 		revs = append(revs, newRev)
-	} else if index, cleanup := r.indexWithUntracked(ctx, []string{f.Path}); index != nil {
-		defer cleanup()
-		c = index
+	} else if r.OnDisk() {
+		if index, cleanup := r.indexWithUntracked(ctx, []string{f.Path}); index != nil {
+			defer cleanup()
+			c = index
+		}
 	}
 	// This is more than the number of lines in a file.
 	const all = 1 << 30
@@ -606,7 +669,7 @@ func (r *Repo) patch(ctx context.Context, c *command, contextLines int, revs []s
 		"--find-renames", "--unified=" + strconv.Itoa(contextLines), "--inter-hunk-context=0", "--submodule=short",
 		"--src-prefix=a/", "--dst-prefix=b/",
 	}
-	args = append(append(args, revs...), "--")
+	args = append(append(args, r.compare(revs)...), "--")
 	out, err := r.run(ctx, c, append(args, paths...)...)
 	if err != nil {
 		return nil, err
@@ -753,6 +816,9 @@ func (r *Repo) Contents(ctx context.Context, rev string, paths []string) map[str
 // Content returns a file at a revision, or from disk for WorkTree. The second
 // result is false when the file does not exist there.
 func (r *Repo) Content(ctx context.Context, rev, path string) (string, bool) {
+	if rev == WorkTree {
+		rev = r.ref
+	}
 	if rev != WorkTree {
 		out, err := r.run(ctx, nil, "cat-file", "blob", rev+":"+path)
 		return out, err == nil

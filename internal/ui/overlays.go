@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -228,7 +229,7 @@ var helpColumns = [2][]helpSection{
 			{"L", "column or top panel"}, {"+ -", "panel size"},
 		}},
 		{"Compare", []hint{
-			{"b", "choose base branch"}, {"u", "show or hide uncommitted"}, {"w", "show or hide whitespace changes"}, {"S", "changes since your review"}, {"ctrl+r", "reload changes"}, {"q", "quit"},
+			{"B", "switch the reviewed branch"}, {"b", "choose base branch"}, {"u", "show or hide uncommitted"}, {"w", "show or hide whitespace changes"}, {"S", "changes since your review"}, {"ctrl+r", "reload changes"}, {"q", "quit"},
 		}},
 	},
 	{
@@ -305,20 +306,27 @@ func (m *Model) drawHelp(c *canvas) {
 	}
 }
 
-// Base branch picker
+// Branch picker
 
 type branchesMsg struct {
+	// review is true for the list of branches to review.
+	review   bool
 	branches []git.Branch
 	err      error
 }
 
-func (m *Model) loadBranches() tea.Cmd {
+// loadBranches opens the picker for the branch to review, or for the base.
+func (m *Model) loadBranches(toReview bool) tea.Cmd {
 	ctx, repo := m.ctx, m.repo
 	return func() tea.Msg {
 		branches, err := repo.Branches(ctx)
-		_, bases := review.Recent(repo.CommonDir)
-		git.SortForBase(branches, bases)
-		return branchesMsg{branches, err}
+		reviewed, bases := review.Recent(repo.CommonDir)
+		if toReview {
+			git.SortForReview(branches, reviewed)
+		} else {
+			git.SortForBase(branches, bases)
+		}
+		return branchesMsg{toReview, branches, err}
 	}
 }
 
@@ -329,9 +337,20 @@ func (m *Model) openPicker(msg branchesMsg) tea.Cmd {
 	if m.mode != modeNormal {
 		return nil
 	}
+	hidden := func(b git.Branch) bool { return b.Ref == "" || b.Name == m.snap.Branch }
+	if msg.review {
+		hidden = m.isReviewed
+	}
+	branches := slices.DeleteFunc(msg.branches, hidden)
+	if msg.review && len(branches) == 0 {
+		return m.say("No other branch", "This repository has no other branch or worktree to review.")
+	}
 	input := textinput.New()
 	input.Prompt = ""
 	input.Placeholder = "Type a branch, tag or commit"
+	if msg.review {
+		input.Placeholder = "Type a branch or a worktree"
+	}
 	input.SetWidth(48)
 	base := lipgloss.NewStyle().Foreground(m.theme.text.color()).Background(m.theme.field.color())
 	s := input.Styles()
@@ -340,13 +359,29 @@ func (m *Model) openPicker(msg branchesMsg) tea.Cmd {
 	s.Cursor.Color = m.theme.text.color()
 	s.Cursor.Blink = !m.steadyCursor
 	input.SetStyles(s)
-	branches := slices.DeleteFunc(msg.branches, func(b git.Branch) bool { return b.Ref == "" || b.Name == m.snap.Branch })
-	m.picker = pickerState{input: input, branches: branches}
+	m.picker = pickerState{input: input, review: msg.review, branches: branches}
 	m.mode = modePicker
 	return m.picker.input.Focus()
 }
 
-// choices returns the branches that contain the text of the user. A branch with
+// isReviewed is true for the branch on the screen. A branch that the program
+// reads without a checkout can be checked out later. The worktree is then a
+// different choice, because it can have uncommitted changes.
+func (m *Model) isReviewed(b git.Branch) bool {
+	if b.Worktree == "" {
+		return !m.repo.OnDisk() && b.Name == m.snap.Branch
+	}
+	return m.repo.OnDisk() && sameFolder(b.Worktree, m.repo.Root)
+}
+
+func sameFolder(a, b string) bool {
+	x, errX := os.Stat(a)
+	y, errY := os.Stat(b)
+	return errX == nil && errY == nil && os.SameFile(x, y)
+}
+
+// choices returns the branches that contain the text of the user. For a review
+// the text can also be from the name of the worktree folder. A branch with
 // exactly this name is first.
 func (p *pickerState) choices() []git.Branch {
 	want := strings.ToLower(strings.TrimSpace(p.input.Value()))
@@ -355,7 +390,8 @@ func (p *pickerState) choices() []git.Branch {
 		name := strings.ToLower(b.Name)
 		if name == want {
 			exact = append(exact, b)
-		} else if strings.Contains(name, want) {
+		} else if strings.Contains(name, want) ||
+			p.review && b.Worktree != "" && strings.Contains(strings.ToLower(filepath.Base(b.Worktree)), want) {
 			out = append(out, b)
 		}
 	}
@@ -376,9 +412,9 @@ func (m *Model) pickerKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "enter":
 		if m.picker.cursor < len(choices) {
-			return m.setBase(choices[m.picker.cursor].Name)
+			return m.choose(choices[m.picker.cursor])
 		}
-		if name := strings.TrimSpace(m.picker.input.Value()); name != "" {
+		if name := strings.TrimSpace(m.picker.input.Value()); name != "" && !m.picker.review {
 			return m.setBase(name)
 		}
 		return nil
@@ -396,7 +432,16 @@ func (m *Model) updatePicker(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
+// choose uses the selected branch of the picker.
+func (m *Model) choose(b git.Branch) tea.Cmd {
+	if m.picker.review {
+		return m.switchTo(b)
+	}
+	return m.setBase(b.Name)
+}
+
 type baseMsg struct {
+	repo *git.Repo
 	name string
 	err  error
 }
@@ -406,15 +451,21 @@ func (m *Model) setBase(name string) tea.Cmd {
 	m.mode = modeNormal
 	ctx, repo := m.ctx, m.repo
 	return func() tea.Msg {
-		return baseMsg{name, repo.CheckBase(ctx, name)}
+		return baseMsg{repo, name, repo.CheckBase(ctx, name)}
 	}
 }
 
 func (m *Model) baseLoaded(msg baseMsg) tea.Cmd {
+	if msg.repo != m.repo {
+		// The user went to a different branch during the check.
+		return nil
+	}
 	if msg.err != nil {
 		return m.fail(msg.err)
 	}
-	m.opts.Base = ""
+	if m.atStart(m.repo) {
+		m.opts.Base = ""
+	}
 	m.scope = scope{}
 	if err := m.store.Update(func(d *review.Data) { d.Base = msg.name }); err != nil {
 		return m.fail(err)
@@ -426,11 +477,15 @@ func (m *Model) drawPicker(c *canvas) {
 	t := m.theme
 	w, h := min(84, c.w-2), min(16, c.h-2)
 	box := rect{(c.w - w) / 2, (c.h - h) / 2, w, h}
+	title, none := "Compare with", "No branch has this name. enter tries it as a commit."
+	if m.picker.review {
+		title, none = "Review", "No branch or worktree has this name."
+	}
 	m.hits = nil
 	m.onClick(rect{0, 0, c.w, c.h}, func() tea.Cmd { m.mode = modeNormal; return nil })
 	c.fill(box, t.bar)
 	m.onClick(box, func() tea.Cmd { return nil })
-	c.put(box.x+3, box.y+1, box.x+w, "Compare with", t.text, true)
+	c.put(box.x+3, box.y+1, box.x+w, title, t.text, true)
 	c.right(box.x+w-3, box.y+1, "enter select   esc close", t.soft, false)
 	c.fill(rect{box.x + 2, box.y + 3, w - 4, 1}, t.field)
 	field := w - 6
@@ -439,7 +494,7 @@ func (m *Model) drawPicker(c *canvas) {
 	choices := m.picker.choices()
 	visible := h - 6
 	if len(choices) == 0 {
-		c.put(box.x+3, box.y+5, box.x+w-3, "No branch has this name. enter tries it as a commit.", t.faint, false)
+		c.put(box.x+3, box.y+5, box.x+w-3, none, t.faint, false)
 	}
 	top := max(0, m.picker.cursor-visible+1)
 	for y := 0; y < visible && top+y < len(choices); y++ {
@@ -455,14 +510,14 @@ func (m *Model) drawPicker(c *canvas) {
 			c.right(line.x+line.w-1, line.y, truncate(facts, room), t.soft, false)
 		}
 		c.put(line.x+1, line.y, line.x+line.w-1, truncate(clean(b.Name), line.w-2), t.text, i == m.picker.cursor)
-		m.onClick(line, func() tea.Cmd { return m.setBase(b.Name) })
+		m.onClick(line, func() tea.Cmd { return m.choose(*b) })
 	}
 }
 
 // branchFacts tells why a branch is at its place in the list.
 func (m *Model) branchFacts(b *git.Branch) string {
 	var facts []string
-	if b.Name == m.snap.Base {
+	if !m.picker.review && b.Name == m.snap.Base {
 		facts = append(facts, "selected")
 	}
 	if b.Default {

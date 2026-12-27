@@ -110,12 +110,12 @@ func TestEditDuringCopyStaysNew(t *testing.T) {
 	a := newApp(t, 144, 60)
 	a.goTo("Retry-After")
 	a.comment("Round up.")
-	copied := copiedMsg{comments: slices.Clone(a.store.Data.Comments), direct: true, seen: a.snap}
+	copied := copiedMsg{comments: slices.Clone(a.store.Data.Comments), direct: true, seen: reviewState{a.repo, a.store, a.snap}}
 	a.change(func(d *review.Data) { d.Comments[0].Body = "Round down." })
 	a.send(copied)
 	a.want("Copied 1 comment", "y copies 1 comment")
 	a.goTo("X-API-Key")
 	a.comment("Second")
-	a.send(copiedMsg{comments: a.store.Data.Comments[:1], direct: true, seen: a.snap})
+	a.send(copiedMsg{comments: a.store.Data.Comments[:1], direct: true, seen: reviewState{a.repo, a.store, a.snap}})
 	a.want("Copied 1 comment", "Y copies all 2 open comments")
 }

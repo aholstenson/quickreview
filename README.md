@@ -105,6 +105,7 @@ In the comment editor, `enter` saves the comment, `shift+enter` (or `ctrl+j` or 
 
 | Key | Action |
 | --- | --- |
+| `B` | Switch the reviewed branch |
 | `b` | Choose the base branch |
 | `u` | Show or hide uncommitted changes |
 | `w` | Show or hide whitespace changes |
@@ -155,6 +156,16 @@ The diff starts at the commit where your branch left the base branch and ends at
 - **Single commit**: Select a commit in the Commits panel to view only that commit. Press `esc` to return to all changes.
 - **Since your last review**: Press `S`, or select this row in the Commits panel, to view only what changed after you pressed `y` or `Y`.
 - **Base branch**: The default is the default branch of `origin`, then `main`, `master`, or `trunk`. Press `b` to choose a different branch, or to type a tag or commit. `quickreview` remembers your choice for each branch. The list starts with the default branch, then shows the branches that you compared with before, the branches in a worktree, and the other branches by last use.
+
+## Switch the reviewed branch
+
+Press `B`, or click the branch name in the title, to review a different branch. Type a part of the name of the branch or of its worktree folder, then press `enter`.
+
+- **Order**: Branches in a worktree are first, then the other local branches, then the remote branches. The branch that you, an agent, or a review used last is at the top of each group. The main branch is at the end of its group.
+- **Branch in a worktree**: `quickreview` reads the files in that worktree, with uncommitted changes. A worktree with a detached `HEAD` is also in the list, with its short commit hash as the name.
+- **Other branches**: `quickreview` shows only the commits, and the title shows `not checked out`. It does not check out the branch, so your files do not change. `o` cannot open files of this branch.
+
+Each branch keeps its own comments and base branch. A base branch from the command line applies only to the worktree where you started `quickreview`.
 
 ## Show more context
 

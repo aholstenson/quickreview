@@ -39,22 +39,7 @@ func (r *Repo) SavePoint(ctx context.Context, name string, s *Snapshot) (Point, 
 	if files.err != nil {
 		return Point{}, files.err
 	}
-	env, cleanup, err := r.tempIndex()
-	if err != nil {
-		return Point{}, err
-	}
-	defer cleanup()
-	index := &command{env: env}
-	if _, err := r.run(ctx, index, "add", "--update"); err != nil {
-		return Point{}, err
-	}
-	if len(files.untracked) > 0 {
-		add := &command{env: env, stdin: strings.NewReader(strings.Join(files.untracked, "\x00"))}
-		if _, err := r.run(ctx, add, "add", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
-			return Point{}, err
-		}
-	}
-	tree, err := r.run(ctx, index, "write-tree")
+	tree, err := r.writeTree(ctx, files.untracked)
 	if err != nil {
 		return Point{}, err
 	}
@@ -65,9 +50,35 @@ func (r *Repo) SavePoint(ctx context.Context, name string, s *Snapshot) (Point, 
 	} else if now.text != s.State.files() {
 		return Point{}, ErrFilesChanged
 	}
-	p := Point{Tree: strings.TrimSpace(tree), MergeBase: s.MergeBase, Head: s.Head}
+	p := Point{Tree: tree, MergeBase: s.MergeBase, Head: s.Head}
 	_, err = r.run(ctx, nil, "update-ref", pointRefs+name, p.Tree)
 	return p, err
+}
+
+// writeTree saves all files of the reviewed branch, and returns the hash of the
+// tree. untracked has the files that git does not know.
+func (r *Repo) writeTree(ctx context.Context, untracked []string) (string, error) {
+	if !r.OnDisk() {
+		out, err := r.run(ctx, nil, "rev-parse", "--verify", "--end-of-options", r.ref+"^{tree}")
+		return strings.TrimSpace(out), err
+	}
+	env, cleanup, err := r.tempIndex()
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
+	index := &command{env: env}
+	if _, err := r.run(ctx, index, "add", "--update"); err != nil {
+		return "", err
+	}
+	if len(untracked) > 0 {
+		add := &command{env: env, stdin: strings.NewReader(strings.Join(untracked, "\x00"))}
+		if _, err := r.run(ctx, add, "add", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return "", err
+		}
+	}
+	tree, err := r.run(ctx, index, "write-tree")
+	return strings.TrimSpace(tree), err
 }
 
 // pointDiff returns the changes from a point to the working tree. index is the

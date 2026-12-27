@@ -111,7 +111,9 @@ func (m *Model) commonKey(key string) (tea.Cmd, bool) {
 		}
 		return m.say("Comments", text), true
 	case "b":
-		return m.loadBranches(), true
+		return m.loadBranches(false), true
+	case "B":
+		return m.loadBranches(true), true
 	case "ctrl+r":
 		return tea.Batch(m.refresh(), m.say("Reload", "Reading the changes again.")), true
 	case "y":
@@ -501,30 +503,37 @@ func (m *Model) deleteKey(key string) tea.Cmd {
 // the end of a review, and the program then also saves the files.
 func (m *Model) copyReview(all bool) tea.Cmd {
 	comments := m.store.Data.ToCopy(all)
+	seen := reviewState{m.repo, m.store, m.snap}
 	if len(comments) == 0 {
-		return m.saveReviewed(m.snap, true)
+		return m.saveReviewed(seen, true)
 	}
-	return copyText(m.markdown(comments).Text, comments, m.snap)
+	return copyText(m.markdown(comments).Text, comments, seen)
 }
 
 // copied marks the comments as sent and saves the files.
 func (m *Model) copied(msg copiedMsg) tea.Cmd {
 	save := m.saveReviewed(msg.seen, false)
-	if m.snap == nil || m.snap.Branch != msg.seen.Branch {
-		// The store has the comments of a different branch now.
-		return save
-	}
-	if cmd := m.change(func(d *review.Data) { d.MarkSent(msg.comments) }); cmd != nil {
-		return tea.Batch(cmd, save)
+	markSent := func(d *review.Data) { d.MarkSent(msg.comments) }
+	store := m.store
+	if m.shows(msg.seen) {
+		if cmd := m.change(markSent); cmd != nil {
+			return tea.Batch(cmd, save)
+		}
+	} else {
+		// The user went to a different branch during the copy.
+		store = msg.seen.store
+		if err := store.Update(markSent); err != nil {
+			return tea.Batch(m.fail(err), save)
+		}
 	}
 	n := len(msg.comments)
 	title, text := "✓ Copied "+plural(n, "comment"), "Paste them into your agent."
-	open := plural(m.store.Data.Open(), "open comment")
+	open := plural(store.Data.Open(), "open comment")
 	switch {
 	case !msg.direct:
 		title = "✓ Sent " + plural(n, "comment") + " to the terminal"
 		text = "If the paste is empty, permit clipboard access in the terminal settings. Then press Y to copy all " + open + "."
-	case m.store.Data.Open() > n:
+	case store.Data.Open() > n:
 		text += " Y copies all " + open + "."
 	}
 	return tea.Batch(m.say(title, text), save)

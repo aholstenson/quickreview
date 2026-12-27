@@ -36,10 +36,10 @@ func (b *Branch) Remote() bool { return strings.HasPrefix(b.Ref, "refs/remotes/"
 // Branches returns the local and remote branches, and the worktrees with a
 // detached HEAD. The order is not specified.
 func (r *Repo) Branches(ctx context.Context) ([]Branch, error) {
-	// The folder of a worktree can be gone, but the shared folder is always
-	// there.
+	// The folder of a worktree or the reviewed branch can be gone, but the
+	// shared folder is always there.
 	shared := *r
-	shared.Root = r.CommonDir
+	shared.Root, shared.ref = r.CommonDir, ""
 	out, err := shared.run(ctx, nil, "for-each-ref", "--format=%(refname)%00%(refname:short)%00%(symref)%00%(committerdate:unix)", "refs/heads", "refs/remotes")
 	if err != nil {
 		return nil, err
@@ -49,7 +49,7 @@ func (r *Repo) Branches(ctx context.Context) ([]Branch, error) {
 		return nil, err
 	}
 	main, base := "", ""
-	if all, err := r.refs(ctx); err == nil {
+	if all, err := shared.refs(ctx); err == nil {
 		main = all.mainBranch()
 		if current, _, err := r.CurrentBranch(ctx); err == nil {
 			// Without a main branch, no branch is the default.

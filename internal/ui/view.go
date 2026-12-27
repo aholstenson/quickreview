@@ -90,6 +90,8 @@ func (m *Model) drawTitle(c *canvas) {
 	right := c.w - 2
 	switch {
 	case m.snap.Detail == git.DetailCommits:
+	case !m.repo.OnDisk():
+		right = c.right(right, 0, "not checked out", t.faint, false)
 	case len(m.snap.Work) == 0:
 		right = c.right(right, 0, "nothing uncommitted", t.faint, false)
 	case m.hideUncommitted:
@@ -102,6 +104,7 @@ func (m *Model) drawTitle(c *canvas) {
 		right = m.drawToggle(c, right, "w", "○ whitespace hidden", t.soft) - 2
 	}
 	x := c.put(2, 0, right, truncate(clean(m.snap.Branch), c.w/3), t.text, true)
+	m.button(rect{2, 0, x - 2, 1}, "B")
 	x = c.put(x, 0, right, "  compared with  ", t.soft, false)
 	base := x
 	x = c.put(x, 0, right, truncate(clean(m.snap.Base), c.w/4), t.text, true)

@@ -79,6 +79,9 @@ func (m *Model) openFile() tea.Cmd {
 	if !ok {
 		return m.say("No file here", "Move to a line or a file to open it.")
 	}
+	if !m.repo.OnDisk() {
+		return m.say("Cannot open "+clean(name), "The branch "+clean(m.snap.Branch)+" is not checked out.")
+	}
 	full := filepath.Join(m.repo.Root, filepath.FromSlash(name))
 	if info, err := os.Stat(full); err != nil || info.IsDir() {
 		return m.say("Cannot open "+clean(name), "The file is not on disk now.")

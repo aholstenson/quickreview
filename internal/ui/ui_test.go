@@ -1474,7 +1474,7 @@ func TestOutlineThenError(t *testing.T) {
 	b.send(a.outline(git.DetailFiles))
 	b.keys("2", "j", "/")
 	b.loading = true
-	b.send(loadedMsg{err: errors.New("the disk is gone")})
+	b.send(loadedMsg{repo: b.repo, err: errors.New("the disk is gone")})
 	b.want("Cannot show the changes", "the disk is gone")
 	b.keys("j", "ctrl+r")
 	b.send(tea.FocusMsg{})

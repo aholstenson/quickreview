@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -9,28 +10,47 @@ import (
 	"github.com/aholstenson/quickreview/internal/review"
 )
 
+// reviewState is the branch at the time when the user copied its review. The
+// user can go to a different branch before the copy ends.
+type reviewState struct {
+	repo  *git.Repo
+	store *review.Store
+	snap  *git.Snapshot
+}
+
+// shows is true when the branch is still on the screen.
+func (m *Model) shows(s reviewState) bool { return m.snap != nil && m.store.Name() == s.store.Name() }
+
 // reviewedMsg tells that git saved the files of a review.
 type reviewedMsg struct {
-	branch string
-	point  git.Point
+	seen  reviewState
+	point git.Point
 	// empty is true for a review without comments to copy.
 	empty bool
 	err   error
 }
 
 // saveReviewed saves the files, to show later what changed after the review.
-// seen is the state of the branch that the user reviewed.
-func (m *Model) saveReviewed(seen *git.Snapshot, empty bool) tea.Cmd {
-	ctx, repo, name := m.ctx, m.repo, m.store.Name()
+func (m *Model) saveReviewed(seen reviewState, empty bool) tea.Cmd {
+	ctx, name := m.ctx, seen.store.Name()
 	return func() tea.Msg {
-		p, err := repo.SavePoint(ctx, name, seen)
-		return reviewedMsg{branch: seen.Branch, point: p, empty: empty, err: err}
+		p, err := seen.repo.SavePoint(ctx, name, seen.snap)
+		return reviewedMsg{seen: seen, point: p, empty: empty, err: err}
 	}
 }
 
 func (m *Model) reviewed(msg reviewedMsg) tea.Cmd {
-	if m.snap == nil || m.snap.Branch != msg.branch {
+	save := func(d *review.Data) {
+		d.Reviewed = &review.Reviewed{Tree: msg.point.Tree, MergeBase: msg.point.MergeBase, Head: msg.point.Head, Time: m.now()}
+	}
+	if !m.shows(msg.seen) {
 		// The user went to a different branch while git was busy.
+		if msg.err == nil {
+			msg.err = msg.seen.store.Update(save)
+		}
+		if msg.err != nil {
+			return m.fail(fmt.Errorf("the review of %s is not saved: %w", msg.seen.snap.Branch, msg.err))
+		}
 		return nil
 	}
 	if errors.Is(msg.err, git.ErrFilesChanged) {
@@ -41,9 +61,7 @@ func (m *Model) reviewed(msg reviewedMsg) tea.Cmd {
 		return tea.Batch(m.refresh(), m.say("The files changed during your review", text))
 	}
 	if msg.err == nil {
-		msg.err = m.store.Update(func(d *review.Data) {
-			d.Reviewed = &review.Reviewed{Tree: msg.point.Tree, MergeBase: msg.point.MergeBase, Head: msg.point.Head, Time: m.now()}
-		})
+		msg.err = m.store.Update(save)
 	}
 	if msg.err != nil {
 		return m.fail(msg.err)

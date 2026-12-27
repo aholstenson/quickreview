@@ -84,6 +84,13 @@ type workTree struct {
 }
 
 func (r *Repo) workTree(ctx context.Context) workTree {
+	if !r.OnDisk() {
+		hash, ok := r.resolve(ctx, r.ref)
+		if !ok {
+			return workTree{err: fmt.Errorf("the branch %s is gone", shortRef(r.ref))}
+		}
+		return workTree{text: hash, settled: true}
+	}
 	now := time.Now()
 	status, err := r.run(ctx, nil, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all", "--no-renames")
 	if err != nil {
