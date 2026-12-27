@@ -2,6 +2,8 @@
 
 `quickreview` shows the changes of your current Git branch in the terminal. You review the changes an agent made, write comments on specific lines, and copy the review as Markdown to give back to the agent.
 
+![The changed files, commits and comments on the left, and a diff with two comments on the right](docs/images/review.png)
+
 ## Install
 
 You need Git 2.31 or later and Go 1.27.3 or later.
@@ -117,6 +119,8 @@ In the comment editor, `enter` saves the comment, `shift+enter` (or `ctrl+j` or 
 ## Copied review text
 
 `y` copies all open comments to the clipboard, and `p` previews the Markdown first. Resolved comments are left out.
+
+![The Markdown preview of a review with three comments](docs/images/preview.png)
 
 Because the agent already has the files, each comment contains only its location and your text:
 
