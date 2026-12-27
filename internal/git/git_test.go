@@ -5,8 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aholstenson/quickreview/internal/diff"
 )
@@ -199,5 +201,29 @@ func TestDefaultBaseOnMainUsesRemote(t *testing.T) {
 	f.commit("Not pushed")
 	if s := f.load(""); s.Base != "origin/main" || len(s.Commits) != 1 {
 		t.Fatalf("base %q with %d commits", s.Base, len(s.Commits))
+	}
+}
+
+// TestChangeInTheSecondOfTheCommit changes a file in the same second as the
+// commit, and without a change of the size.
+func TestChangeInTheSecondOfTheCommit(t *testing.T) {
+	t.Parallel()
+	for _, untracked := range []bool{false, true} {
+		f := newFixture(t)
+		f.write("a.txt", "one\n")
+		if untracked {
+			f.write("z.txt", "one\n")
+		}
+		// Start at the beginning of a second.
+		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+		f.write("a.txt", "two\n")
+		f.git("add", "a.txt")
+		f.git("commit", "-q", "-m", "Start")
+		f.write("a.txt", "six\n")
+		time.Sleep(1200 * time.Millisecond)
+		s := f.load("main")
+		if !slices.ContainsFunc(s.Work, func(w diff.File) bool { return w.Path == "a.txt" }) {
+			t.Errorf("untracked files %v: the change is not in the diff", untracked)
+		}
 	}
 }

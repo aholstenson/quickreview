@@ -328,11 +328,7 @@ func (r *Repo) indexWithUntracked(ctx context.Context) (*command, func()) {
 	}
 	cleanup := func() { os.RemoveAll(dir) }
 	index := filepath.Join(dir, "index")
-	data, err := os.ReadFile(filepath.Join(r.gitDir, "index"))
-	if err == nil {
-		err = os.WriteFile(index, data, 0o600)
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := copyIndex(filepath.Join(r.gitDir, "index"), index); err != nil && !errors.Is(err, os.ErrNotExist) {
 		cleanup()
 		return nil, none
 	}
@@ -343,6 +339,24 @@ func (r *Repo) indexWithUntracked(ctx context.Context) (*command, func()) {
 		return nil, none
 	}
 	return c, cleanup
+}
+
+// copyIndex keeps the time of the index. git reads the content of a file again
+// when the file is not older than the index, because a fast second change can
+// have the same time and size.
+func copyIndex(from, to string) error {
+	info, err := os.Stat(from)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(to, data, 0o600); err != nil {
+		return err
+	}
+	return os.Chtimes(to, info.ModTime(), info.ModTime())
 }
 
 func (r *Repo) log(ctx context.Context, from, to string) ([]Commit, error) {
