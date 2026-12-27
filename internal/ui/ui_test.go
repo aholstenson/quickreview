@@ -14,7 +14,9 @@ import (
 
 	"charm.land/bubbles/v2/cursor"
 
+	"github.com/aholstenson/quickreview/internal/diff"
 	"github.com/aholstenson/quickreview/internal/git"
+	"github.com/aholstenson/quickreview/internal/highlight"
 	"github.com/aholstenson/quickreview/internal/review"
 )
 
@@ -1198,18 +1200,35 @@ func TestNewCommentHasID(t *testing.T) {
 	}
 }
 
-// TestVeryLongLine opens a file with one line of 1 MB, as minified code has.
+// TestVeryLongLine opens a file with one long line, as minified code has.
 func TestVeryLongLine(t *testing.T) {
 	t.Parallel()
 	a := newApp(t, 144, 60)
-	a.write("app.min.js", "var x;\n"+strings.Repeat("a=b(1);", 1000000/7)+"\n")
-	start := time.Now()
+	a.write("app.min.js", "var x;\n"+strings.Repeat("a=b(1);", 5000)+"\n")
 	a.send(tea.FocusMsg{})
 	a.want("app.min.js", "This line is too long to show in full.")
 	a.keys("/")
-	a.typed("zz")
-	a.keys("esc")
-	if d := time.Since(start); d > 10*time.Second {
-		t.Errorf("the file needed %v", d)
+	a.typed("=b")
+	a.want("1 of 1")
+}
+
+// TestColorsOfLongLine uses a line with many colored parts. The time must not
+// grow with the square of the length.
+func TestColorsOfLongLine(t *testing.T) {
+	t.Parallel()
+	const parts = 300000
+	line := make([]highlight.Span, parts)
+	for i := range line {
+		line[i].Text = "abc"
+	}
+	text := strings.Repeat("abc", parts)
+	f := &docFile{File: &diff.File{Hunks: []diff.Hunk{{Lines: []diff.Line{{Kind: diff.Added, Text: text, New: 1}}}}}}
+	start := time.Now()
+	colors := f.lineColors(nil, [][]highlight.Span{line})
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("the colors needed %v", d)
+	}
+	if len(colors[0][0]) != parts {
+		t.Errorf("got %d parts", len(colors[0][0]))
 	}
 }

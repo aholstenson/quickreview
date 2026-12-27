@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -185,7 +186,7 @@ func TestCommitDiffOfFirstCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := r.CommitDiff(context.Background(), f.git("rev-parse", "HEAD"))
+	files, err := r.CommitDiff(context.Background(), Commit{Hash: strings.TrimSpace(f.git("rev-parse", "HEAD"))})
 	if err != nil || len(files) != 1 || files[0].Status != diff.StatusAdded {
 		t.Fatalf("got %+v, %v", files, err)
 	}
@@ -224,6 +225,71 @@ func TestChangeInTheSecondOfTheCommit(t *testing.T) {
 		s := f.load("main")
 		if !slices.ContainsFunc(s.Work, func(w diff.File) bool { return w.Path == "a.txt" }) {
 			t.Errorf("untracked files %v: the change is not in the diff", untracked)
+		}
+	}
+}
+
+func TestContents(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.write("a b.txt", "one\ntwo")
+	f.write("dir/empty.txt", "")
+	f.write("c.txt", "x missing\n\n")
+	f.write("line\nbreak.txt", "odd\n")
+	f.commit("Start")
+	r, err := Open(context.Background(), f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.Contents(context.Background(), "HEAD", []string{"no such file", "a b.txt", "dir", "dir/empty.txt", "gone", "line\nbreak.txt", "c.txt"})
+	want := map[string]string{"a b.txt": "one\ntwo", "dir/empty.txt": "", "line\nbreak.txt": "odd\n", "c.txt": "x missing\n\n"}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestLoadWithoutUncommittedChanges(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.write("a.txt", "one\n")
+	f.commit("Start")
+	f.git("checkout", "-q", "-b", "topic")
+	f.write("a.txt", "two\n")
+	f.commit("Change")
+	f.write("b.txt", "one\n")
+	f.commit("Add")
+	s := f.load("main")
+	if len(s.Work) != 0 || len(s.All) != 2 || len(s.Committed) != 2 {
+		t.Fatalf("got %d, %d and %d files", len(s.All), len(s.Committed), len(s.Work))
+	}
+	for _, file := range s.All {
+		if file.Uncommitted {
+			t.Errorf("%s is not uncommitted", file.Path)
+		}
+	}
+	if len(s.Commits) != 2 || s.Commits[0].Parent != s.Commits[1].Hash || s.Commits[1].Parent != s.MergeBase {
+		t.Errorf("the parents are wrong: %+v", s.Commits)
+	}
+}
+
+func TestCheckBase(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.write("a.txt", "one\n")
+	f.commit("Start")
+	f.git("checkout", "-q", "--orphan", "alone")
+	f.commit("Other start")
+	ctx := context.Background()
+	r, err := Open(ctx, f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CheckBase(ctx, "HEAD"); err != nil {
+		t.Error(err)
+	}
+	for _, base := range []string{"main", "no-such-branch"} {
+		if err := r.CheckBase(ctx, base); err == nil {
+			t.Errorf("%s cannot be the base", base)
 		}
 	}
 }

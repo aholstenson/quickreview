@@ -91,13 +91,20 @@ func (f *File) Stats() (added, removed, uncommitted int) {
 // the line numbers move.
 func (f *File) Fingerprint() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %c %t %s %s\n", f.Path, f.OldPath, f.Status, f.Binary, f.OldMode, f.NewMode)
+	buf := fmt.Appendf(nil, "%q %q %c %t %s %s\n", f.Path, f.OldPath, f.Status, f.Binary, f.OldMode, f.NewMode)
 	for _, hunk := range f.Hunks {
-		fmt.Fprintln(h, "@@")
+		buf = append(buf, "@@\n"...)
 		for _, l := range hunk.Lines {
-			fmt.Fprintf(h, "%c%s\n", l.Kind, l.Text)
+			buf = append(buf, byte(l.Kind))
+			buf = append(buf, l.Text...)
+			buf = append(buf, '\n')
+			if len(buf) >= 1<<15 {
+				h.Write(buf)
+				buf = buf[:0]
+			}
 		}
 	}
+	h.Write(buf)
 	return hex.EncodeToString(h.Sum(nil))[:24]
 }
 

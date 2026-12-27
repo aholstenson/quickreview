@@ -10,7 +10,6 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
 
-	"github.com/aholstenson/quickreview/internal/git"
 	"github.com/aholstenson/quickreview/internal/highlight"
 	"github.com/aholstenson/quickreview/internal/review"
 )
@@ -376,7 +375,6 @@ func (m *Model) updatePicker(msg tea.Msg) tea.Cmd {
 
 type baseMsg struct {
 	name string
-	snap *git.Snapshot
 	err  error
 }
 
@@ -385,8 +383,7 @@ func (m *Model) setBase(name string) tea.Cmd {
 	m.mode = modeNormal
 	ctx, repo := m.ctx, m.repo
 	return func() tea.Msg {
-		snap, err := repo.Load(ctx, name)
-		return baseMsg{name, snap, err}
+		return baseMsg{name, repo.CheckBase(ctx, name)}
 	}
 }
 

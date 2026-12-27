@@ -3,6 +3,7 @@ package ui
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -82,6 +83,7 @@ type Model struct {
 	hideResolved    bool
 	scope           scope
 	doc             *document
+	docs            documents
 	commitDocs      map[string]*document
 	// commitLoading is the commit that git reads now. Only one load runs at a
 	// time, because the user can go through many commits quickly.
@@ -159,6 +161,7 @@ func New(ctx context.Context, repo *git.Repo, opts Options) *Model {
 
 type loadedMsg struct {
 	snap     *git.Snapshot
+	docs     documents
 	store    *review.Store
 	anchored []review.Comment
 	notice   string
@@ -217,12 +220,24 @@ func (m *Model) load() tea.Cmd {
 				return msg
 			}
 		}
-		msg.anchored = review.Reanchor(msg.store.Data.Comments, source(ctx, repo, msg.snap))
+		msg.docs = newDocuments(msg.snap)
+		msg.anchored = review.Reanchor(msg.store.Data.Comments, source(ctx, repo, msg.snap, msg.store.Data.Comments))
+		go warmLanguages(msg.anchored)
 		return msg
 	}
 }
 
-func source(ctx context.Context, repo *git.Repo, s *git.Snapshot) review.Source {
+// warmLanguages finds the languages of the comments. The search is slow, and
+// the preview needs all of them at the same time.
+func warmLanguages(comments []review.Comment) {
+	for i := range comments {
+		highlight.Language(comments[i].Path)
+	}
+}
+
+// source gives the files to the comments. It reads the old files of all
+// comments with one git command.
+func source(ctx context.Context, repo *git.Repo, s *git.Snapshot, comments []review.Comment) review.Source {
 	src := review.Source{All: s.All, Commits: map[string]bool{}}
 	for _, c := range s.Commits {
 		src.Commits[c.Hash] = true
@@ -236,6 +251,22 @@ func source(ctx context.Context, repo *git.Repo, s *git.Snapshot) review.Source 
 		ok   bool
 	}
 	cache := map[key]value{}
+	old := map[string]bool{}
+	for i := range comments {
+		if c := &comments[i]; c.Side == review.Old && c.Commit == "" {
+			old[c.Path] = true
+		}
+	}
+	if len(old) > 0 {
+		for i := range s.All {
+			if f := &s.All[i]; old[f.Path] && f.OldPath != f.Path {
+				old[f.OldPath] = true
+			}
+		}
+		for p, text := range repo.Contents(ctx, s.MergeBase, slices.Collect(maps.Keys(old))) {
+			cache[key{review.Old, p}] = value{text, true}
+		}
+	}
 	src.Content = func(side review.Side, path string) (string, bool) {
 		k := key{side, path}
 		v, found := cache[k]
@@ -348,7 +379,7 @@ func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 		m.scope = scope{}
 		m.commitDocs = map[string]*document{}
 	}
-	m.snap, m.store = msg.snap, msg.store
+	m.snap, m.docs, m.store = msg.snap, msg.docs, msg.store
 	m.branchFileRows = treeHeight(m.snap.All)
 	// The user can save a comment while the load runs. The store in the message
 	// does not have that comment.
@@ -416,17 +447,11 @@ func (m *Model) showScope() tea.Cmd {
 		}
 		m.setDocument(doc)
 	case m.scope.work:
-		d := newDocument(s.Work, s.Head, git.WorkTree, nil)
-		d.at = s.Head
-		m.setDocument(d)
+		m.setDocument(m.docs.work)
 	case m.hideUncommitted:
-		d := newDocument(s.Committed, s.MergeBase, s.Head, nil)
-		d.at = s.Head
-		m.setDocument(d)
+		m.setDocument(m.docs.committed)
 	default:
-		d := newDocument(s.All, s.MergeBase, git.WorkTree, nil)
-		d.whole = true
-		m.setDocument(d)
+		m.setDocument(m.docs.all)
 	}
 	return nil
 }
@@ -457,11 +482,11 @@ func (m *Model) loadCommit(c git.Commit) tea.Cmd {
 	m.commitLoading = c.Hash
 	ctx, repo := m.ctx, m.repo
 	return func() tea.Msg {
-		files, err := repo.CommitDiff(ctx, c.Hash)
+		files, err := repo.CommitDiff(ctx, c)
 		if err != nil {
 			return commitMsg{hash: c.Hash, err: err}
 		}
-		d := newDocument(files, repo.Parent(ctx, c.Hash), c.Hash, &c)
+		d := newDocument(files, repo.Parent(c), c.Hash, &c)
 		d.at = c.Hash
 		return commitMsg{hash: c.Hash, doc: d}
 	}

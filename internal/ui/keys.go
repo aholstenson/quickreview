@@ -419,7 +419,11 @@ func (m *Model) anchor(c review.Comment) review.Comment {
 	if !c.OnLines() {
 		return c
 	}
-	moved := review.Reanchor([]review.Comment{c}, source(m.ctx, m.repo, m.snap))[0]
+	if c.Side == review.Old && m.doc.whole {
+		// The lines are already from the merge base.
+		return c
+	}
+	moved := review.Reanchor([]review.Comment{c}, source(m.ctx, m.repo, m.snap, nil))[0]
 	commit := m.doc.at
 	if !moved.Outdated || commit == "" {
 		return moved

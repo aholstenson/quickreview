@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -29,14 +32,19 @@ type document struct {
 	at string
 	// whole is true when the document has all changes of the branch.
 	whole bool
+	// byPath and byOldPath have the file index. byOldPath has only renamed
+	// files.
+	byPath, byOldPath map[string]int
 }
 
 type docFile struct {
 	*diff.File
 	added, removed, uncommitted int
 	fingerprint                 string
-	// mixedEndings is true when only some lines end with a carriage return.
-	mixedEndings bool
+	// texts has the lines as the screen shows them, by hunk and line.
+	texts [][]string
+	// headers has the text of the hunk headers.
+	headers []string
 
 	highlightAsked bool
 	// spans has the colored parts by hunk and line. A line is nil until its
@@ -45,33 +53,71 @@ type docFile struct {
 }
 
 func newDocument(files []diff.File, oldRev, newRev string, commit *git.Commit) *document {
-	d := &document{oldRev: oldRev, newRev: newRev, commit: commit}
-	for i := range files {
-		f := &docFile{File: &files[i]}
-		f.added, f.removed, f.uncommitted = f.Stats()
-		f.fingerprint = f.Fingerprint()
-		crlf, lf := false, false
-		for _, h := range f.Hunks {
-			for _, l := range h.Lines {
-				if strings.HasSuffix(l.Text, "\r") {
-					crlf = true
-				} else {
-					lf = true
-				}
+	d := &document{oldRev: oldRev, newRev: newRev, commit: commit, byPath: map[string]int{}, byOldPath: map[string]int{}}
+	d.files = make([]*docFile, len(files))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(files)) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(files); i = int(next.Add(1)) - 1 {
+				d.files[i] = newDocFile(&files[i])
 			}
+		})
+	}
+	wg.Wait()
+	for i, f := range d.files {
+		d.byPath[f.Path] = i
+		if _, ok := d.byOldPath[f.OldPath]; !ok && f.Status == diff.StatusRenamed {
+			d.byOldPath[f.OldPath] = i
 		}
-		f.mixedEndings = crlf && lf
-		d.files = append(d.files, f)
 	}
 	return d
 }
 
-// display returns the text of a line as the screen shows it.
-func (f *docFile) display(l *diff.Line) string {
-	if !f.mixedEndings {
-		return clean(strings.TrimSuffix(l.Text, "\r"))
+func newDocFile(file *diff.File) *docFile {
+	f := &docFile{File: file, texts: make([][]string, len(file.Hunks)), headers: make([]string, len(file.Hunks))}
+	f.added, f.removed, f.uncommitted = f.Stats()
+	f.fingerprint = f.Fingerprint()
+	crlf, lf := false, false
+	for _, h := range f.Hunks {
+		for _, l := range h.Lines {
+			if strings.HasSuffix(l.Text, "\r") {
+				crlf = true
+			} else {
+				lf = true
+			}
+		}
 	}
-	return clean(l.Text)
+	// Show the carriage returns when only some lines have them.
+	mixedEndings := crlf && lf
+	for hi := range f.Hunks {
+		h := &f.Hunks[hi]
+		f.headers[hi] = h.Header() + "  " + clean(h.Section)
+		f.texts[hi] = make([]string, len(h.Lines))
+		for li := range h.Lines {
+			text := h.Lines[li].Text
+			if !mixedEndings {
+				text = strings.TrimSuffix(text, "\r")
+			}
+			f.texts[hi][li] = clean(text)
+		}
+	}
+	return f
+}
+
+// documents are the parts of the branch that the user can put on the screen
+// without git.
+type documents struct{ all, committed, work *document }
+
+func newDocuments(s *git.Snapshot) documents {
+	var d documents
+	d.all = newDocument(s.All, s.MergeBase, git.WorkTree, nil)
+	d.all.whole = true
+	d.committed = newDocument(s.Committed, s.MergeBase, s.Head, nil)
+	d.committed.at = s.Head
+	d.work = newDocument(s.Work, s.Head, git.WorkTree, nil)
+	d.work.at = s.Head
+	return d
 }
 
 // lineColors returns the colors by hunk and line, for the lines that did not
@@ -184,13 +230,17 @@ const gutter = 14
 func buildRows(d *document, o rowOptions) *rowSet {
 	rs := &rowSet{marked: map[linePos]bool{}, noteFile: map[int]int{}}
 	notes := map[linePos][]*review.Comment{}
+	// noted has the files that have a comment on a line.
+	noted := map[int]bool{}
+	sides := map[fileSide][]review.Numbered{}
 	place := func(c *review.Comment, force bool) {
-		at, ok := rs.place(d, c, o)
+		at, ok := rs.place(d, c, o, sides)
 		if !ok && force {
 			at, ok = linePos{-1, -1, -1}, true
 		}
 		if ok {
 			notes[at] = append(notes[at], c)
+			noted[at.file] = noted[at.file] || at.line >= 0
 		}
 	}
 	for i := range o.comments {
@@ -205,6 +255,19 @@ func buildRows(d *document, o rowOptions) *rowSet {
 	}
 
 	textWidth := max(o.width-gutter-1, 10)
+	isFolded := make([]bool, len(d.files))
+	total := 0
+	for fi, f := range d.files {
+		isFolded[fi] = o.folded(f)
+		total += 4
+		if !isFolded[fi] {
+			for hi := range f.Hunks {
+				total += len(f.Hunks[hi].Lines) + 2
+			}
+		}
+	}
+	// Long lines and comments need more rows.
+	rs.rows = make([]row, 0, total+total/16+64)
 	add := func(r row) { rs.rows = append(rs.rows, r) }
 	addNotes := func(at linePos) {
 		width := textWidth - 2
@@ -254,9 +317,12 @@ func buildRows(d *document, o rowOptions) *rowSet {
 		rs.fileRow = append(rs.fileRow, len(rs.rows))
 		add(row{kind: rowFile, file: fi, hunk: -1, line: -1})
 		addNotes(linePos{fi, -1, -1})
-		folded := o.folded(f)
+		folded := isFolded[fi]
 		for _, n := range fileNotices(f, folded) {
 			add(row{kind: rowNotice, file: fi, text: n})
+		}
+		if folded && !noted[fi] {
+			continue
 		}
 		if folded {
 			// Comments stay in view, because they are the work of the user.
@@ -272,11 +338,13 @@ func buildRows(d *document, o rowOptions) *rowSet {
 			if hi > 0 {
 				add(row{kind: rowGap, file: fi})
 			}
-			add(row{kind: rowHunk, file: fi, hunk: hi, text: h.Header() + "  " + clean(h.Section)})
+			add(row{kind: rowHunk, file: fi, hunk: hi, text: f.headers[hi]})
 			for li := range h.Lines {
-				text := f.display(&h.Lines[li])
+				text := f.texts[hi][li]
 				r := row{kind: rowLine, file: fi, hunk: hi, line: li, to: len(text)}
-				if starts := breaks(text, textWidth, maxLineRows); len(starts) == 1 {
+				if len(text) <= textWidth {
+					add(r)
+				} else if starts := breaks(text, textWidth, maxLineRows); len(starts) == 1 {
 					add(r)
 				} else {
 					for i, from := range starts {
@@ -291,29 +359,34 @@ func buildRows(d *document, o rowOptions) *rowSet {
 						add(r)
 					}
 				}
-				addNotes(linePos{fi, hi, li})
+				if noted[fi] {
+					addNotes(linePos{fi, hi, li})
+				}
 			}
 		}
 	}
 	return rs
 }
 
+// fileSide is one side of a file in a document.
+type fileSide struct {
+	file int
+	side review.Side
+}
+
 // place finds the line above a comment and marks the lines of the comment.
-func (rs *rowSet) place(d *document, c *review.Comment, o rowOptions) (linePos, bool) {
+func (rs *rowSet) place(d *document, c *review.Comment, o rowOptions, sides map[fileSide][]review.Numbered) (linePos, bool) {
 	if c.OnReview() {
 		return linePos{-1, -1, -1}, o.wholeBranch
 	}
 	if c.Commit != "" && c.Commit != o.scopeCommit {
 		return linePos{}, false
 	}
-	fi := -1
-	for i, f := range d.files {
-		if f.Path == c.Path || fi < 0 && f.OldPath == c.Path && f.Status == diff.StatusRenamed {
-			fi = i
+	fi, ok := d.byPath[c.Path]
+	if !ok {
+		if fi, ok = d.byOldPath[c.Path]; !ok {
+			return linePos{}, false
 		}
-	}
-	if fi < 0 {
-		return linePos{}, false
 	}
 	header := linePos{fi, -1, -1}
 	open := func() {
@@ -326,7 +399,13 @@ func (rs *rowSet) place(d *document, c *review.Comment, o rowOptions) (linePos, 
 		return header, true
 	}
 	f := d.files[fi]
-	start, end, exact := c.Place(f.File)
+	key := fileSide{fi, c.Side}
+	lines, ok := sides[key]
+	if !ok {
+		lines = review.SideLines(f.File, c.Side)
+		sides[key] = lines
+	}
+	start, end, exact := c.PlaceIn(lines)
 	if !exact && !o.wholeBranch {
 		return linePos{}, false
 	}

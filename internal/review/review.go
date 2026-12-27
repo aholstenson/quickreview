@@ -382,7 +382,12 @@ func isRemoved(f *diff.File, start, end int) bool {
 // returns the first and last line numbers. exact is false when the code is not
 // there, and then both numbers are the line before which the code was.
 func (c *Comment) Place(f *diff.File) (start, end int, exact bool) {
-	lines := SideLines(f, c.Side)
+	return c.PlaceIn(SideLines(f, c.Side))
+}
+
+// PlaceIn is the same as Place, for lines that SideLines returned for the side
+// of the comment.
+func (c *Comment) PlaceIn(lines []Numbered) (start, end int, exact bool) {
 	if !c.Outdated {
 		if start, end, ok := c.Find(lines); ok {
 			return start, end, true

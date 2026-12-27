@@ -3,6 +3,7 @@ package git
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aholstenson/quickreview/internal/diff"
@@ -38,10 +40,13 @@ const maxCommands = 8
 // Commit is one commit on the branch.
 type Commit struct {
 	Hash, Short string
-	Author      string
-	Time        time.Time
-	Subject     string
-	Body        string
+	// Parent is the first parent. It is empty for the first commit of a
+	// repository.
+	Parent  string
+	Author  string
+	Time    time.Time
+	Subject string
+	Body    string
 }
 
 // Snapshot is the state of the branch compared with a base.
@@ -152,10 +157,23 @@ func (r *Repo) DefaultBase(ctx context.Context) (string, error) {
 		name := strings.TrimPrefix(strings.TrimSpace(out), "origin/")
 		names = append([]string{name}, names...)
 	}
+	args := []string{"for-each-ref", "--format=%(refname)"}
+	for _, name := range names {
+		args = append(args, "refs/remotes/origin/"+name, "refs/heads/"+name)
+	}
+	out, err := r.run(ctx, nil, args...)
+	if err != nil {
+		return "", err
+	}
+	exists := map[string]bool{}
+	for ref := range strings.Lines(out) {
+		exists[strings.TrimSuffix(ref, "\n")] = true
+	}
 	for _, name := range names {
 		best, bestCount := "", -1
-		for _, ref := range []string{"refs/remotes/origin/" + name, "refs/heads/" + name} {
-			if _, ok := r.resolve(ctx, ref); !ok {
+		remote, local := "refs/remotes/origin/"+name, "refs/heads/"+name
+		for _, ref := range []string{remote, local} {
+			if !exists[ref] {
 				continue
 			}
 			short := strings.TrimPrefix(strings.TrimPrefix(ref, "refs/remotes/"), "refs/heads/")
@@ -163,6 +181,10 @@ func (r *Repo) DefaultBase(ctx context.Context) (string, error) {
 				// On the main branch, compare with the remote to show the
 				// commits that are not pushed.
 				continue
+			}
+			if !exists[remote] || !exists[local] {
+				// Without a second branch there is nothing to compare.
+				return short, nil
 			}
 			out, err := r.run(ctx, nil, "rev-list", "--count", ref+"..HEAD")
 			if err != nil {
@@ -205,6 +227,21 @@ func (r *Repo) Load(ctx context.Context, base string) (*Snapshot, error) {
 		return r.loadUnborn(ctx, s)
 	}
 	s.Head = head
+	ctx, cancel := context.WithCancel(ctx)
+	// The search for untracked files reads the whole working tree, and it does
+	// not need the base.
+	var index *command
+	cleanup := func() {}
+	indexReady := make(chan struct{})
+	go func() {
+		defer close(indexReady)
+		index, cleanup = r.indexWithUntracked(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-indexReady
+		cleanup()
+	}()
 	var err error
 	if s.Branch, s.Detached, err = r.CurrentBranch(ctx); err != nil {
 		return nil, err
@@ -214,32 +251,69 @@ func (r *Repo) Load(ctx context.Context, base string) (*Snapshot, error) {
 			return nil, err
 		}
 	}
-	baseHash, ok := r.resolve(ctx, s.Base)
-	if !ok {
-		return nil, fmt.Errorf("there is no branch or commit with the name %q", s.Base)
-	}
-	out, err := r.run(ctx, nil, "merge-base", baseHash, head)
-	if err != nil {
-		return nil, fmt.Errorf("%s and %s have no common commit", s.Branch, s.Base)
-	}
-	s.MergeBase = strings.TrimSpace(out)
-	if s.Commits, err = r.log(ctx, s.MergeBase, head); err != nil {
+	if s.MergeBase, err = r.mergeBase(ctx, s.Base, s.Branch, head); err != nil {
 		return nil, err
 	}
-	if s.Committed, err = r.diff(ctx, nil, s.MergeBase, head); err != nil {
-		return nil, err
-	}
-	index, cleanup := r.indexWithUntracked(ctx)
-	defer cleanup()
-	if s.Work, err = r.diff(ctx, index, head); err != nil {
-		return nil, err
-	}
-	if s.All, err = r.diff(ctx, index, s.MergeBase); err != nil {
+	if err := r.loadDiffs(ctx, s, func() *command { <-indexReady; return index }); err != nil {
 		return nil, err
 	}
 	diff.MarkUncommitted(s.All, s.Committed, s.Work)
 	diff.MarkAll(s.Work)
 	return s, nil
+}
+
+// mergeBase returns the commit where a branch with the commit head left the base.
+func (r *Repo) mergeBase(ctx context.Context, base, branch, head string) (string, error) {
+	hash, ok := r.resolve(ctx, base)
+	if !ok {
+		return "", fmt.Errorf("there is no branch or commit with the name %q", base)
+	}
+	out, err := r.run(ctx, nil, "merge-base", hash, head)
+	if err != nil {
+		return "", fmt.Errorf("%s and %s have no common commit", branch, base)
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// CheckBase returns an error when Load cannot use the base.
+func (r *Repo) CheckBase(ctx context.Context, base string) error {
+	head, ok := r.resolve(ctx, "HEAD")
+	if !ok {
+		return nil
+	}
+	branch, _, err := r.CurrentBranch(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = r.mergeBase(ctx, base, branch, head)
+	return err
+}
+
+// loadDiffs reads the commits and the three diffs at the same time.
+func (r *Repo) loadDiffs(ctx context.Context, s *Snapshot, index func() *command) error {
+	allCtx, stopAll := context.WithCancel(ctx)
+	defer stopAll()
+	var logErr, committedErr, workErr, allErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { s.Commits, logErr = r.log(ctx, s.MergeBase, s.Head) })
+	wg.Go(func() { s.Committed, committedErr = r.diff(ctx, nil, s.MergeBase, s.Head) })
+	wg.Go(func() {
+		if s.Work, workErr = r.diff(ctx, index(), s.Head); workErr == nil && len(s.Work) == 0 {
+			// Without uncommitted changes, the diff of the commits has
+			// everything.
+			stopAll()
+		}
+	})
+	wg.Go(func() { s.All, allErr = r.diff(allCtx, index(), s.MergeBase) })
+	wg.Wait()
+	if err := cmp.Or(logErr, committedErr, workErr); err != nil {
+		return err
+	}
+	if len(s.Work) == 0 {
+		s.All = s.Committed
+		return nil
+	}
+	return allErr
 }
 
 // loadUnborn reads a repository that has no commits.
@@ -264,16 +338,16 @@ func (r *Repo) loadUnborn(ctx context.Context, s *Snapshot) (*Snapshot, error) {
 }
 
 // Parent returns the revision that a commit is compared with.
-func (r *Repo) Parent(ctx context.Context, commit string) string {
-	if parent, ok := r.resolve(ctx, commit+"^1"); ok {
-		return parent
+func (r *Repo) Parent(c Commit) string {
+	if c.Parent == "" {
+		return r.emptyTree
 	}
-	return r.emptyTree
+	return c.Parent
 }
 
 // CommitDiff returns the change that one commit makes to its first parent.
-func (r *Repo) CommitDiff(ctx context.Context, commit string) ([]diff.File, error) {
-	return r.diff(ctx, nil, r.Parent(ctx, commit), commit)
+func (r *Repo) CommitDiff(ctx context.Context, c Commit) ([]diff.File, error) {
+	return r.diff(ctx, nil, r.Parent(c), c.Hash)
 }
 
 func (r *Repo) diff(ctx context.Context, c *command, revs ...string) ([]diff.File, error) {
@@ -360,23 +434,71 @@ func copyIndex(from, to string) error {
 }
 
 func (r *Repo) log(ctx context.Context, from, to string) ([]Commit, error) {
-	out, err := r.run(ctx, nil, "log", "-z", "--no-color", "--no-show-signature", "--format=%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%b", from+".."+to, "--")
+	out, err := r.run(ctx, nil, "log", "-z", "--no-color", "--no-show-signature", "--format=%H%x1f%h%x1f%an%x1f%at%x1f%P%x1f%s%x1f%b", from+".."+to, "--")
 	if err != nil {
 		return nil, err
 	}
 	var commits []Commit
 	for _, rec := range strings.Split(out, "\x00") {
-		f := strings.SplitN(rec, "\x1f", 6)
-		if len(f) != 6 {
+		f := strings.SplitN(rec, "\x1f", 7)
+		if len(f) != 7 {
 			continue
 		}
 		sec, _ := strconv.ParseInt(f[3], 10, 64)
+		parent, _, _ := strings.Cut(f[4], " ")
 		commits = append(commits, Commit{
-			Hash: f[0], Short: f[1], Author: f[2], Time: time.Unix(sec, 0),
-			Subject: f[4], Body: strings.TrimSpace(f[5]),
+			Hash: f[0], Short: f[1], Parent: parent, Author: f[2], Time: time.Unix(sec, 0),
+			Subject: f[5], Body: strings.TrimSpace(f[6]),
 		})
 	}
 	return commits, nil
+}
+
+// Contents returns files at a revision. It needs only one git command for all
+// files. A path that is not in the result can exist: Content gives the final
+// answer.
+func (r *Repo) Contents(ctx context.Context, rev string, paths []string) map[string]string {
+	out := map[string]string{}
+	var in strings.Builder
+	var asked []string
+	for _, p := range paths {
+		if strings.Contains(p, "\n") {
+			// The input of the command has one path in each line.
+			if text, ok := r.Content(ctx, rev, p); ok {
+				out[p] = text
+			}
+			continue
+		}
+		asked = append(asked, p)
+		in.WriteString(rev + ":" + p + "\n")
+	}
+	if len(asked) == 0 {
+		return out
+	}
+	raw, err := r.run(ctx, &command{stdin: strings.NewReader(in.String())}, "cat-file", "--batch")
+	if err != nil {
+		return out
+	}
+	for _, p := range asked {
+		header, rest, _ := strings.Cut(raw, "\n")
+		if header == rev+":"+p+" missing" {
+			raw = rest
+			continue
+		}
+		fields := strings.Fields(header)
+		if len(fields) != 3 {
+			return out
+		}
+		size, err := strconv.Atoi(fields[2])
+		if err != nil || size+1 > len(rest) {
+			return out
+		}
+		if fields[1] == "blob" {
+			out[p] = rest[:size]
+		}
+		raw = rest[size+1:]
+	}
+	return out
 }
 
 // Content returns a file at a revision, or from disk for WorkTree. The second

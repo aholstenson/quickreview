@@ -160,6 +160,7 @@ func (m *Model) drawDiff(c *canvas, area rect) {
 	if f, h, a, b, ok := m.selectedLines(); ok {
 		selFile, selHunk, selFirst, selLast = f, h, a, b
 	}
+	var editor []string
 	for y := 0; y < area.h && m.top+y < len(m.rows.rows); y++ {
 		i := m.top + y
 		r := &m.rows.rows[i]
@@ -191,7 +192,10 @@ func (m *Model) drawDiff(c *canvas, area rect) {
 		case rowNote:
 			m.drawNote(c, line, r, current)
 		case rowEditor:
-			m.drawEditor(c, line, r)
+			if editor == nil {
+				editor = strings.Split(m.editor.View(), "\n")
+			}
+			m.drawEditor(c, line, r, editor)
 		}
 	}
 	// The rows that can be at the top of the diff keep this place empty.
@@ -290,12 +294,12 @@ func (m *Model) drawLine(c *canvas, line rect, r *row, selected bool) {
 			}
 		}
 	} else {
-		text := f.display(l)
+		text := f.texts[r.hunk][r.line]
 		x = c.put(x, line.y, end, text[min(r.from, len(text)):min(r.to, len(text))], t.text, false)
 	}
 	if find := m.find.text[panelDiff]; find != "" {
 		here := m.mode != modeEdit && m.cursorPos() == linePos{r.file, r.hunk, r.line}
-		m.markText(c, line.x+gutter, line.y, x, f.display(l), r.from, min(r.to, len(f.display(l))), newFinder(find), here)
+		m.markText(c, line.x+gutter, line.y, x, f.texts[r.hunk][r.line], r.from, min(r.to, len(f.texts[r.hunk][r.line])), newFinder(find), here)
 	}
 	if l.NoNewline && r.sub == m.rows.rows[m.itemEnd(m.rowIndex(line.y))].sub {
 		x = c.put(x+1, line.y, end, "no newline at end of file", t.faint, false)
@@ -364,7 +368,7 @@ func noteLabel(c *review.Comment, t *theme) (string, rgb) {
 	return "Comment", t.pink
 }
 
-func (m *Model) drawEditor(c *canvas, line rect, r *row) {
+func (m *Model) drawEditor(c *canvas, line rect, r *row, lines []string) {
 	t := m.theme
 	area := rect{line.x + gutter - 2, line.y, line.w - gutter + 2, 1}
 	x, end := area.x+2, area.x+area.w-2
@@ -392,7 +396,6 @@ func (m *Model) drawEditor(c *canvas, line rect, r *row) {
 		}
 	default:
 		c.fill(area, t.field)
-		lines := strings.Split(m.editor.View(), "\n")
 		if i := r.sub - 1; i < len(lines) {
 			w := m.editor.Width()
 			text := ansi.Truncate(lines[i], w, "")

@@ -4,6 +4,7 @@ package highlight
 import (
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
@@ -32,13 +33,28 @@ type Span struct {
 // usually generated, and they take too long.
 const maxSize = 1 << 20
 
+var matches sync.Map
+
+// match returns the lexer for a file name, or nil. lexers.Match compares the
+// name with the patterns of all languages, and this takes some milliseconds.
+func match(name string) chroma.Lexer {
+	base := path.Base(name)
+	if l, ok := matches.Load(base); ok {
+		lexer, _ := l.(chroma.Lexer)
+		return lexer
+	}
+	lexer := lexers.Match(base)
+	matches.Store(base, lexer)
+	return lexer
+}
+
 // Lines returns the spans of each line of a file. It returns nil when the
 // language is not known.
 func Lines(name, text string) (lines [][]Span) {
 	if len(text) > maxSize {
 		return nil
 	}
-	lexer := lexers.Match(path.Base(name))
+	lexer := match(name)
 	if lexer == nil {
 		return nil
 	}
@@ -86,7 +102,7 @@ func tokenise(lexer chroma.Lexer, text string) (lines [][]Span) {
 // Language returns the name of the language for a Markdown code block, or an
 // empty string.
 func Language(name string) string {
-	lexer := lexers.Match(path.Base(name))
+	lexer := match(name)
 	if lexer == nil || lexer.Config() == nil {
 		return ""
 	}
