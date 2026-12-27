@@ -1,0 +1,483 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/aholstenson/quickreview/internal/diff"
+	"github.com/aholstenson/quickreview/internal/review"
+)
+
+// View draws the screen.
+func (m *Model) View() tea.View {
+	v := tea.NewView("")
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	v.ReportFocus = true
+	v.WindowTitle = "quickreview"
+	if m.width > 0 && m.height > 0 {
+		v.SetContent(m.draw().String())
+	}
+	if m.themeKnown {
+		// Set this only after the terminal reported its own background.
+		v.BackgroundColor = m.theme.bg.color()
+	}
+	return v
+}
+
+func (m *Model) draw() *canvas {
+	t := m.theme
+	c := newCanvas(m.width, m.height, t.text, t.bg)
+	m.hits = m.hits[:0]
+	switch {
+	case m.width < 40 || m.height < 10:
+		c.put(1, 0, m.width, "The window is too small.", t.text, false)
+		return c
+	case m.loadErr != nil:
+		c.put(2, 1, m.width-2, "Cannot show the changes", t.red, true)
+		for i, l := range wrapText(m.loadErr.Error(), m.width-4) {
+			c.put(2, 3+i, m.width-2, l, t.text, false)
+		}
+		m.drawHints(c, []hint{{"ctrl+r", "try again"}, {"q", "quit"}})
+		return c
+	case m.snap == nil:
+		c.put(2, 1, m.width-2, "Reading the changes…", t.soft, false)
+		return c
+	case m.doc == nil:
+		return c
+	}
+	l := m.layout()
+	m.drawTitle(c)
+	if l.top {
+		m.drawTopPanel(c, l.side)
+	} else {
+		m.drawColumn(c, l.side)
+	}
+	if m.mode == modePreview {
+		m.drawPreview(c, l.diff)
+	} else {
+		m.drawDiff(c, l.diff)
+	}
+	m.drawToast(c, l.diff)
+	m.drawFooter(c)
+	switch m.mode {
+	case modeHelp:
+		m.drawHelp(c)
+	case modePicker:
+		m.drawPicker(c)
+	}
+	return c
+}
+
+// button makes an area that does the same as a key.
+func (m *Model) button(area rect, key string) {
+	m.onClick(area, func() tea.Cmd { return m.press(key) })
+}
+
+func (m *Model) onClick(area rect, action func() tea.Cmd) {
+	m.hits = append(m.hits, hit{area, action})
+}
+
+func (m *Model) drawTitle(c *canvas) {
+	t := m.theme
+	c.fill(rect{0, 0, c.w, 1}, t.bar)
+	right := c.w - 2
+	switch {
+	case len(m.snap.Work) == 0:
+		right = c.right(right, 0, "nothing uncommitted", t.faint, false)
+	case m.hideUncommitted:
+		right = c.right(right, 0, "○ uncommitted hidden", t.soft, false)
+		m.button(rect{right, 0, 20, 1}, "u")
+	default:
+		right = c.right(right, 0, "● uncommitted shown", t.amber, false)
+		m.button(rect{right, 0, 19, 1}, "u")
+	}
+	right -= 2
+	x := c.put(2, 0, right, truncate(clean(m.snap.Branch), c.w/3), t.text, true)
+	x = c.put(x, 0, right, "  compared with  ", t.soft, false)
+	base := x
+	x = c.put(x, 0, right, truncate(clean(m.snap.Base), c.w/4), t.text, true)
+	m.button(rect{base, 0, x - base, 1}, "b")
+	x += 4
+	switch {
+	case m.scope.work:
+		x = c.put(x, 0, right, "uncommitted   ", t.amber, false)
+	case m.scope.commit != "" && m.doc.commit != nil:
+		x = c.put(x, 0, right, "commit "+m.doc.commit.Short+"   ", t.blue, false)
+	}
+	added, removed, viewed := 0, 0, 0
+	for _, f := range m.doc.files {
+		added += f.added
+		removed += f.removed
+		if m.isViewed(f) {
+			viewed++
+		}
+	}
+	x = c.put(x, 0, right, plural(len(m.doc.files), "file")+"  ", t.soft, false)
+	x = m.putStats(c, x, 0, right, added, removed)
+	if viewed > 0 {
+		c.put(x+3, 0, right, fmt.Sprintf("%d viewed", viewed), t.soft, false)
+	}
+}
+
+func (m *Model) putStats(c *canvas, x, y, maxX, added, removed int) int {
+	if added > 0 {
+		x = c.put(x, y, maxX, fmt.Sprintf("+%d", added), m.theme.green, false)
+		if removed > 0 {
+			x++
+		}
+	}
+	if removed > 0 {
+		x = c.put(x, y, maxX, fmt.Sprintf("−%d", removed), m.theme.red, false)
+	}
+	return x
+}
+
+func (m *Model) drawDiff(c *canvas, area rect) {
+	t := m.theme
+	if len(m.doc.files) == 0 {
+		title := "No changes between " + clean(m.snap.Branch) + " and " + clean(m.snap.Base)
+		if m.scope != (scope{}) {
+			title = "No changes here"
+		}
+		x := area.x + 2
+		c.put(x, area.y+1, area.x+area.w, title, t.text, true)
+		c.put(x, area.y+2, area.x+area.w, "b selects a different base branch. ctrl+r reads the changes again.", t.soft, false)
+		if m.hideUncommitted {
+			c.put(x, area.y+3, area.x+area.w, "Uncommitted changes are hidden. u shows them.", t.amber, false)
+		}
+	}
+	var selFile, selHunk, selFirst, selLast = -1, -1, 0, 0
+	if f, h, a, b, ok := m.selectedLines(); ok {
+		selFile, selHunk, selFirst, selLast = f, h, a, b
+	}
+	for y := 0; y < area.h && m.top+y < len(m.rows.rows); y++ {
+		i := m.top + y
+		r := &m.rows.rows[i]
+		line := rect{area.x, area.y + y, area.w, 1}
+		current := m.focus == panelDiff && m.mode != modeEdit && m.itemStart(i) == m.cursor
+		if y == 0 && r.file < len(m.rows.fileRow) && r.file >= 0 && i > m.rows.fileRow[r.file] {
+			// The header of the file stays at the top of the screen.
+			m.drawFileHeader(c, line, r.file, false)
+			continue
+		}
+		switch r.kind {
+		case rowTitle:
+			c.put(line.x+2, line.y, line.x+line.w, r.text, t.text, true)
+		case rowText:
+			text := r.text
+			if r.sub == 1 {
+				k := m.doc.commit
+				text = k.Short + "   " + clean(k.Author) + "   " + ago(k.Time, m.now())
+			}
+			c.put(line.x+2, line.y, line.x+line.w, text, t.soft, false)
+		case rowFile:
+			m.drawFileHeader(c, line, r.file, current)
+		case rowNotice, rowHunk:
+			c.put(line.x+gutter, line.y, line.x+line.w-1, r.text, t.faint, false)
+		case rowLine:
+			selected := r.file == selFile && r.hunk == selHunk && r.line >= selFirst && r.line <= selLast &&
+				(m.focus == panelDiff || m.mode == modeEdit)
+			m.drawLine(c, line, r, selected)
+		case rowNote:
+			m.drawNote(c, line, r, current)
+		case rowEditor:
+			m.drawEditor(c, line, r)
+		}
+	}
+}
+
+func (m *Model) drawFileHeader(c *canvas, line rect, file int, current bool) {
+	t := m.theme
+	f := m.doc.files[file]
+	bg := t.bar
+	if current {
+		bg = t.focus
+	}
+	c.fill(line, bg)
+	end := line.x + line.w - 2
+	label, color := "space: mark viewed", t.faint
+	if m.isViewed(f) {
+		label, color = "✓ viewed", t.green
+	}
+	if current {
+		color = t.text
+	}
+	start := c.right(end, line.y, label, color, false)
+	m.onClick(rect{start, line.y, end - start, 1}, func() tea.Cmd { return m.toggleViewed(file) })
+	tail := ansi.StringWidth(fmt.Sprintf("+%d −%d", f.added, f.removed)) + 4
+	x := c.put(line.x+2, line.y, start-1, truncateLeft(clean(f.Path), start-line.x-tail-4), t.text, true)
+	x = m.putStats(c, x+2, line.y, start-1, f.added, f.removed)
+	if f.Uncommitted && !m.hideUncommitted && m.scope.commit == "" {
+		text := "● uncommitted"
+		if f.uncommitted > 0 && f.uncommitted < f.added+f.removed {
+			text = "● " + plural(f.uncommitted, "line") + " uncommitted"
+		}
+		if x+2+ansi.StringWidth(text) < start-1 {
+			c.put(x+2, line.y, start-1, text, t.amber, false)
+		}
+	}
+}
+
+func (m *Model) drawLine(c *canvas, line rect, r *row, selected bool) {
+	t := m.theme
+	f := m.doc.files[r.file]
+	l := &f.Hunks[r.hunk].Lines[r.line]
+	c.fill(line, t.line(l.Kind, selected))
+	if m.rows.marked[linePos{r.file, r.hunk, r.line}] {
+		c.put(line.x, line.y, c.w, "▎", t.pink, false)
+	}
+	uncommitted := l.Uncommitted
+	if uncommitted {
+		c.put(line.x+1, line.y, c.w, "▎", t.amber, false)
+	}
+	if r.sub == 0 {
+		if l.Old > 0 {
+			c.right(line.x+6, line.y, fmt.Sprint(l.Old), t.soft, false)
+		}
+		if l.New > 0 {
+			c.right(line.x+11, line.y, fmt.Sprint(l.New), t.soft, false)
+		}
+		switch l.Kind {
+		case diff.Added:
+			c.put(line.x+12, line.y, c.w, "+", t.green, false)
+		case diff.Removed:
+			c.put(line.x+12, line.y, c.w, "−", t.red, false)
+		}
+	}
+	x, end := line.x+gutter, line.x+line.w-1
+	if spans := f.lineSpans(r.hunk, r.line); spans != nil {
+		at := 0
+		for _, s := range spans {
+			from, to := max(r.from-at, 0), min(r.to-at, len(s.Text))
+			at += len(s.Text)
+			if from < to {
+				x = c.put(x, line.y, end, s.Text[from:to], t.class(s.Class), false)
+			}
+		}
+	} else {
+		text := f.display(l)
+		x = c.put(x, line.y, end, text[min(r.from, len(text)):min(r.to, len(text))], t.text, false)
+	}
+	if l.NoNewline && r.sub == m.rows.rows[m.itemEnd(m.rowIndex(line.y))].sub {
+		x = c.put(x+1, line.y, end, "no newline at end of file", t.faint, false)
+	}
+	const label = "uncommitted"
+	if uncommitted && r.sub == 0 && !f.uncommittedBefore(r.hunk, r.line) && x+1 < end-len(label) {
+		c.right(end, line.y, label, t.amber, false)
+	}
+}
+
+func (m *Model) rowIndex(y int) int { return m.top + y - m.layout().diff.y }
+
+func (m *Model) drawNote(c *canvas, line rect, r *row, current bool) {
+	t := m.theme
+	note := m.store.Data.Get(r.note)
+	if note == nil {
+		return
+	}
+	area := rect{line.x + gutter - 2, line.y, line.w - gutter + 2, 1}
+	x, end := area.x+2, area.x+area.w-2
+	if r.sub > 0 {
+		c.fill(area, t.bar)
+		color := t.text
+		if r.soft {
+			color = t.soft
+		}
+		c.put(x, line.y, end, r.text, color, false)
+		return
+	}
+	bg := t.bar
+	if current {
+		bg = t.focus
+	}
+	c.fill(area, bg)
+	if current {
+		hints := []hint{{"x", "delete"}, {"e", "edit"}, {"r", "resolve"}}
+		if note.Resolved {
+			hints = []hint{{"x", "delete"}, {"r", "reopen"}}
+		}
+		for _, h := range hints {
+			text := h.key + " " + h.text
+			end = c.right(end, line.y, text, t.soft, false)
+			m.button(rect{end, line.y, len(text), 1}, h.key)
+			end -= 3
+		}
+	}
+	label, color := noteLabel(note, t)
+	x = c.put(x, line.y, end, label, color, true)
+	c.put(x+2, line.y, end, truncate(r.text, end-x-2), t.soft, false)
+}
+
+func noteLabel(c *review.Comment, t *theme) (string, rgb) {
+	switch {
+	case c.Resolved:
+		return "✓ Resolved", t.soft
+	case c.Outdated && c.IsFlag():
+		return "! Outdated flag", t.pink
+	case c.Outdated:
+		return "! Outdated comment", t.pink
+	case c.IsFlag():
+		return "⚑ Flag", t.pink
+	}
+	return "Comment", t.pink
+}
+
+func (m *Model) drawEditor(c *canvas, line rect, r *row) {
+	t := m.theme
+	area := rect{line.x + gutter - 2, line.y, line.w - gutter + 2, 1}
+	x, end := area.x+2, area.x+area.w-2
+	switch {
+	case r.sub == 0:
+		c.fill(area, t.focus)
+		title := "New comment"
+		if m.store.Data.Get(m.draft.ID) != nil {
+			title = "Edit comment"
+		}
+		x = c.put(x, line.y, end, title, t.pink, true)
+		c.put(x+2, line.y, end, m.draft.Where(), t.soft, false)
+	case r.sub == m.editorRows()-1:
+		c.fill(area, t.bar)
+		if m.discardNext {
+			c.put(x, line.y, end, "Press esc again to discard the text.", t.amber, true)
+			return
+		}
+		for _, h := range []hint{{"ctrl+s", "save"}, {"ctrl+o", "open $EDITOR"}, {"esc", "cancel"}} {
+			start := x
+			x = c.put(x, line.y, end, h.key+" "+h.text, t.soft, false)
+			key := h.key
+			m.onClick(rect{start, line.y, x - start, 1}, func() tea.Cmd { return m.editorPress(key) })
+			x += 4
+		}
+	default:
+		c.fill(area, t.panel)
+		lines := strings.Split(m.editor.View(), "\n")
+		if i := r.sub - 1; i < len(lines) {
+			w := m.editor.Width()
+			text := ansi.Truncate(lines[i], w, "")
+			if pad := w - ansi.StringWidth(text); pad > 0 {
+				text += m.editor.Styles().Focused.Text.Render(strings.Repeat(" ", pad))
+			}
+			c.block(x, line.y, w, text)
+		}
+	}
+}
+
+func (m *Model) editorPress(key string) tea.Cmd {
+	switch key {
+	case "ctrl+s":
+		return m.saveDraft()
+	case "ctrl+o":
+		return m.openExternalEditor()
+	}
+	return m.editorKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+}
+
+func (m *Model) drawToast(c *canvas, area rect) {
+	if m.toast.id == 0 {
+		return
+	}
+	t := m.theme
+	w := area.w - 4
+	lines := wrapText(m.toast.text, w-4)
+	inline := ansi.StringWidth(m.toast.title)+3+ansi.StringWidth(m.toast.text) <= w-4
+	h := 3
+	if !inline {
+		h = 3 + len(lines)
+	}
+	box := rect{area.x + 2, area.y + area.h - h - 1, w, h}
+	c.fill(box, t.focus)
+	color := t.text
+	if m.toast.isError {
+		color = t.red
+	}
+	x := c.put(box.x+2, box.y+1, box.x+box.w-2, m.toast.title, color, true)
+	if inline {
+		c.put(x+3, box.y+1, box.x+box.w-2, m.toast.text, t.text, false)
+	} else {
+		for i, l := range lines {
+			c.put(box.x+2, box.y+2+i, box.x+box.w-2, l, t.text, false)
+		}
+	}
+	id := m.toast.id
+	m.onClick(box, func() tea.Cmd {
+		if m.toast.id == id {
+			m.toast = toast{}
+		}
+		return nil
+	})
+}
+
+type hint struct{ key, text string }
+
+func (m *Model) drawFooter(c *canvas) {
+	t := m.theme
+	if m.mode == modeDelete {
+		c.fill(rect{0, c.h - 1, c.w, 1}, t.bar)
+		x := c.put(2, c.h-1, c.w, "Delete this comment?", t.pink, true) + 3
+		for _, h := range []hint{{"y", "delete"}, {"esc", "keep"}} {
+			start := x
+			x = c.put(x, c.h-1, c.w, h.key, t.blue, true)
+			x = c.put(x+1, c.h-1, c.w, h.text, t.soft, false)
+			m.button(rect{start, c.h - 1, x - start, 1}, h.key)
+			x += 3
+		}
+		return
+	}
+	var hints []hint
+	switch {
+	case m.mode == modeEdit:
+		hints = nil
+	case m.mode == modePreview:
+		hints = []hint{{"y", "copy"}, {"R", "review comment"}, {"j", "next comment"}, {"enter", "go to code"}, {"esc", "back to diff"}}
+	case m.focus == panelFiles:
+		hints = []hint{{"tab", "panel"}, {"enter", "go to diff"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"b", "base branch"}, {"L", "layout"}, {"?", "help"}}
+	case m.focus == panelCommits:
+		hints = []hint{{"tab", "panel"}, {"enter", "go to diff"}, {"esc", "all commits"}, {"u", "uncommitted"}, {"b", "base branch"}, {"L", "layout"}, {"?", "help"}}
+	case m.focus == panelComments:
+		hints = []hint{{"enter", "go to code"}, {"r", "resolve"}, {"e", "edit"}, {"x", "delete"}, {"H", "resolved"}, {"p", "preview"}, {"?", "help"}}
+	case m.selection != nil:
+		hints = []hint{{"c", "comment"}, {"f", "flag"}, {"esc", "clear selection"}, {"?", "help"}}
+	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].kind == rowNote:
+		hints = []hint{{"n", "next comment"}, {"r", "resolve"}, {"e", "edit"}, {"x", "delete"}, {"H", "resolved"}, {"p", "preview"}, {"?", "help"}}
+	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].kind == rowFile:
+		hints = []hint{{"]", "next file"}, {"enter", "fold"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"L", "layout"}, {"?", "help"}}
+	default:
+		hints = []hint{{"]", "next file"}, {"v", "select"}, {"c", "comment"}, {"f", "flag"}, {"space", "viewed"}, {"u", "uncommitted"}, {"L", "layout"}, {"?", "help"}}
+	}
+	m.drawHints(c, hints)
+}
+
+func (m *Model) drawHints(c *canvas, hints []hint) {
+	t := m.theme
+	y := c.h - 1
+	c.fill(rect{0, y, c.w, 1}, t.bar)
+	end := c.w - 2
+	if m.store != nil && m.mode != modePreview && m.mode != modeEdit {
+		if n := m.store.Data.Open(); n > 0 {
+			text := "y copies " + plural(n, "comment")
+			start := c.right(end, y, text, t.pink, true)
+			m.button(rect{start, y, end - start, 1}, "y")
+			end = start - 2
+		}
+	}
+	if m.mode == modeEdit {
+		c.put(2, y, end, "Write the comment. enter starts a new line.", t.soft, false)
+		return
+	}
+	x := 2
+	for _, h := range hints {
+		w := ansi.StringWidth(h.key) + 1 + ansi.StringWidth(h.text)
+		if x+w > end {
+			return
+		}
+		start := x
+		x = c.put(x, y, end, h.key, t.blue, true)
+		x = c.put(x+1, y, end, h.text, t.soft, false)
+		m.button(rect{start, y, w, 1}, h.key)
+		x += 3
+	}
+}

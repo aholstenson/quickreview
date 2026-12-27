@@ -1,0 +1,425 @@
+package ui
+
+import (
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/lipgloss/v2"
+
+	"github.com/aholstenson/quickreview/internal/git"
+	"github.com/aholstenson/quickreview/internal/highlight"
+	"github.com/aholstenson/quickreview/internal/review"
+)
+
+// Markdown preview
+
+type previewState struct {
+	lines []previewLine
+	// start has the first line of each comment.
+	start map[string]int
+	count int
+	top   int
+}
+
+type previewLine struct {
+	spans []highlight.Span
+	bold  bool
+	faint bool
+}
+
+func (m *Model) markdown() review.Document {
+	short := map[string]string{}
+	for _, c := range m.snap.Commits {
+		short[c.Hash] = c.Short
+	}
+	return review.Markdown(m.store.Data.Comments, review.Options{
+		Branch: m.snap.Branch, Base: m.snap.Base,
+		Uncommitted: len(m.snap.Work) > 0,
+		Language:    highlight.Language,
+		ShortHash: func(h string) string {
+			if s := short[h]; s != "" {
+				return s
+			}
+			return h[:min(len(h), 8)]
+		},
+	})
+}
+
+func (m *Model) openPreview() {
+	m.mode = modePreview
+	m.preview.top = 0
+	m.sideTab = panelComments
+	m.buildPreview()
+	m.scrollPreview(0)
+}
+
+// buildPreview makes the lines of the preview with their colors.
+func (m *Model) buildPreview() {
+	if m.mode != modePreview {
+		return
+	}
+	d := m.markdown()
+	width := max(m.layout().diff.w-4, 10)
+	p := previewState{start: map[string]int{}, count: d.Count, top: m.preview.top}
+	source := strings.Split(strings.TrimSuffix(d.Text, "\n"), "\n")
+	index := make([]int, len(source)+1)
+	fence, lang := "", ""
+	var code []string
+	flush := func(first int) {
+		colored := highlight.Code(lang, strings.Join(code, "\n"))
+		for i, line := range code {
+			index[first+i] = len(p.lines)
+			spans := []highlight.Span{{Text: clean(line)}}
+			if i < len(colored) && len(colored[i]) > 0 {
+				spans = cleanSpans(colored[i])
+			}
+			p.lines = append(p.lines, previewLine{spans: spans})
+		}
+		code = nil
+	}
+	for i, line := range source {
+		index[i] = len(p.lines)
+		switch {
+		case fence != "" && line == fence:
+			flush(i - len(code))
+			p.lines = append(p.lines, previewLine{spans: []highlight.Span{{Text: line}}, faint: true})
+			fence = ""
+		case fence != "":
+			code = append(code, line)
+		case strings.HasPrefix(line, "```"):
+			lang = strings.TrimLeft(line, "`")
+			fence = line[:len(line)-len(lang)]
+			p.lines = append(p.lines, previewLine{spans: []highlight.Span{{Text: line}}, faint: true})
+		default:
+			for _, l := range wrapText(line, width) {
+				p.lines = append(p.lines, previewLine{spans: []highlight.Span{{Text: l}}, bold: strings.HasPrefix(line, "#")})
+			}
+		}
+	}
+	if fence != "" {
+		flush(len(source) - len(code))
+	}
+	for id, line := range d.Lines {
+		p.start[id] = index[min(line, len(source))]
+	}
+	m.preview = p
+}
+
+func (m *Model) scrollPreview(n int) {
+	h := m.layout().diff.h - 2
+	m.preview.top = max(0, min(m.preview.top+n, len(m.preview.lines)-h))
+}
+
+func (m *Model) previewKey(key string) tea.Cmd {
+	half := max(1, m.layout().diff.h/2)
+	l := &m.lists[panelComments]
+	items := m.commentItems()
+	switch key {
+	case "esc", "p", "q":
+		m.mode = modeNormal
+	case "y":
+		return m.copyReview()
+	case "R":
+		return m.commentOnReview()
+	case "?":
+		m.mode, m.helpTop = modeHelp, 0
+	case "j", "down", "n", "k", "up", "N":
+		dir := 1
+		if key == "k" || key == "up" || key == "N" {
+			dir = -1
+		}
+		if i := l.cursor + dir; i >= 0 && i < len(items) {
+			l.cursor = i
+			if at, ok := m.preview.start[items[i].ID]; ok {
+				m.preview.top = max(0, at-2)
+				m.scrollPreview(0)
+			}
+		}
+	case "ctrl+d", "pgdown":
+		m.scrollPreview(half)
+	case "ctrl+u", "pgup":
+		m.scrollPreview(-half)
+	case "g", "home":
+		m.preview.top = 0
+	case "G", "end":
+		m.scrollPreview(len(m.preview.lines))
+	case "enter":
+		m.mode, m.focus = modeNormal, panelDiff
+		if l.cursor < len(items) {
+			return m.openNote(items[l.cursor].ID)
+		}
+	case "e":
+		if c := m.noteAtCursor(); c != nil {
+			m.mode = modeNormal
+			cmd := m.openNote(c.ID)
+			return tea.Batch(cmd, m.edit(*c))
+		}
+	case "r":
+		if c := m.noteAtCursor(); c != nil {
+			return m.toggleResolved(c.ID)
+		}
+	}
+	return nil
+}
+
+func (m *Model) drawPreview(c *canvas, area rect) {
+	t := m.theme
+	c.fill(rect{area.x, area.y, area.w, 1}, t.bar)
+	x, end := area.x+2, area.x+area.w-2
+	next := c.put(x, area.y, end, "Review as Markdown", t.text, true)
+	c.put(next+3, area.y, end, plural(m.preview.count, "open comment")+", resolved ones are left out", t.soft, false)
+	for y := 0; y < area.h-2 && m.preview.top+y < len(m.preview.lines); y++ {
+		l := m.preview.lines[m.preview.top+y]
+		at := x
+		for _, s := range l.spans {
+			color := t.class(s.Class)
+			if l.faint {
+				color = t.faint
+			}
+			at = c.put(at, area.y+2+y, end, s.Text, color, l.bold)
+		}
+	}
+}
+
+// Help
+
+type helpSection struct {
+	title string
+	keys  []hint
+}
+
+var helpColumns = [2][]helpSection{
+	{
+		{"Move", []hint{
+			{"j k ↑ ↓", "line"}, {"ctrl+d ctrl+u", "half page"}, {"g G", "top, end"},
+			{"[ ]", "previous, next file"}, {"{ }", "previous, next change"}, {"N n", "previous, next comment"},
+		}},
+		{"Panels", []hint{
+			{"tab", "next panel"}, {"1 2 3", "Files, Commits, Comments"}, {"4", "diff"},
+			{"L", "column or top panel"}, {"+ -", "panel size"},
+		}},
+		{"Compare", []hint{
+			{"b", "choose base branch"}, {"u", "show or hide uncommitted"}, {"ctrl+r", "reload changes"}, {"q", "quit"},
+		}},
+	},
+	{
+		{"Review", []hint{
+			{"v", "select lines"}, {"J K", "select down, up"}, {"c", "comment on line or range"}, {"C", "comment on file"},
+			{"R", "comment on whole review"}, {"f", "flag without a comment"}, {"e x", "edit, delete"},
+			{"r", "resolve or reopen"}, {"H", "show or hide resolved"}, {"space", "mark file as viewed"},
+			{"enter", "fold or show a file"}, {"p", "preview Markdown"}, {"y", "copy open comments"},
+		}},
+		{"Mouse", []hint{
+			{"click", "select an item or a key hint"}, {"drag", "select lines"},
+			{"double-click", "comment, edit or fold"}, {"wheel", "scroll under the pointer"},
+		}},
+	},
+}
+
+func helpLines(sections []helpSection) []hint {
+	var out []hint
+	for i, s := range sections {
+		if i > 0 {
+			out = append(out, hint{})
+		}
+		out = append(out, hint{"", s.title})
+		out = append(out, s.keys...)
+	}
+	return out
+}
+
+func (m *Model) helpKey(key string) tea.Cmd {
+	switch key {
+	case "j", "down":
+		m.helpTop++
+	case "k", "up":
+		m.helpTop = max(0, m.helpTop-1)
+	case "esc", "q", "?":
+		m.mode = modeNormal
+	}
+	return nil
+}
+
+func (m *Model) drawHelp(c *canvas) {
+	t := m.theme
+	columns := [][]hint{helpLines(helpColumns[0]), helpLines(helpColumns[1])}
+	w := 100
+	if c.w < w+2 {
+		w = min(50, c.w-2)
+		columns = [][]hint{append(append(columns[0], hint{}), columns[1]...)}
+	}
+	rows := 0
+	for _, l := range columns {
+		rows = max(rows, len(l))
+	}
+	h := min(rows+4, c.h-2)
+	box := rect{(c.w - w) / 2, (c.h - h) / 2, w, h}
+	m.hits = nil
+	m.onClick(rect{0, 0, c.w, c.h}, func() tea.Cmd { m.mode = modeNormal; return nil })
+	c.fill(box, t.bar)
+	c.put(box.x+3, box.y+1, box.x+w, "Keys", t.text, true)
+	c.right(box.x+w-3, box.y+1, "esc close", t.soft, false)
+	visible := h - 4
+	m.helpTop = max(0, min(m.helpTop, rows-visible))
+	for i, l := range columns {
+		x := box.x + 3 + i*(w/2)
+		for y := 0; y < visible && m.helpTop+y < len(l); y++ {
+			k := l[m.helpTop+y]
+			if k.key == "" {
+				c.put(x, box.y+3+y, box.x+w-1, k.text, t.soft, true)
+				continue
+			}
+			c.put(x, box.y+3+y, box.x+w-1, k.key, t.blue, true)
+			c.put(x+16, box.y+3+y, box.x+w-1, k.text, t.text, false)
+		}
+	}
+}
+
+// Base branch picker
+
+type branchesMsg struct {
+	names []string
+	err   error
+}
+
+func (m *Model) loadBranches() tea.Cmd {
+	ctx, repo := m.ctx, m.repo
+	return func() tea.Msg {
+		names, err := repo.Branches(ctx)
+		return branchesMsg{names, err}
+	}
+}
+
+func (m *Model) openPicker(msg branchesMsg) tea.Cmd {
+	if msg.err != nil {
+		return m.fail(msg.err)
+	}
+	if m.mode != modeNormal {
+		return nil
+	}
+	input := textinput.New()
+	input.Prompt = ""
+	input.Placeholder = "Type a branch, tag or commit"
+	input.SetWidth(48)
+	base := lipgloss.NewStyle().Foreground(m.theme.text.color()).Background(m.theme.panel.color())
+	s := input.Styles()
+	s.Focused.Text, s.Focused.Prompt = base, base
+	s.Focused.Placeholder = base.Foreground(m.theme.faint.color())
+	s.Cursor.Color = m.theme.text.color()
+	s.Cursor.Blink = !m.steadyCursor
+	input.SetStyles(s)
+	names := slices.DeleteFunc(msg.names, func(n string) bool { return n == m.snap.Branch })
+	m.picker = pickerState{input: input, branches: names}
+	m.mode = modePicker
+	return m.picker.input.Focus()
+}
+
+// choices returns the branches that contain the text of the user.
+func (p *pickerState) choices() []string {
+	want := strings.ToLower(strings.TrimSpace(p.input.Value()))
+	var out []string
+	for _, b := range p.branches {
+		if strings.Contains(strings.ToLower(b), want) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func (m *Model) pickerKey(msg tea.KeyPressMsg) tea.Cmd {
+	choices := m.picker.choices()
+	switch msg.String() {
+	case "esc", "ctrl+c":
+		m.mode = modeNormal
+		return nil
+	case "down", "ctrl+n", "tab":
+		m.picker.cursor = min(m.picker.cursor+1, max(len(choices)-1, 0))
+		return nil
+	case "up", "ctrl+p", "shift+tab":
+		m.picker.cursor = max(m.picker.cursor-1, 0)
+		return nil
+	case "enter":
+		if m.picker.cursor < len(choices) {
+			return m.setBase(choices[m.picker.cursor])
+		}
+		if name := strings.TrimSpace(m.picker.input.Value()); name != "" {
+			return m.setBase(name)
+		}
+		return nil
+	}
+	return m.updatePicker(msg)
+}
+
+func (m *Model) updatePicker(msg tea.Msg) tea.Cmd {
+	before := m.picker.input.Value()
+	var cmd tea.Cmd
+	m.picker.input, cmd = m.picker.input.Update(msg)
+	if m.picker.input.Value() != before {
+		m.picker.cursor = 0
+	}
+	return cmd
+}
+
+type baseMsg struct {
+	name string
+	snap *git.Snapshot
+	err  error
+}
+
+// setBase checks the new base before it saves the name.
+func (m *Model) setBase(name string) tea.Cmd {
+	m.mode = modeNormal
+	ctx, repo := m.ctx, m.repo
+	return func() tea.Msg {
+		snap, err := repo.Load(ctx, name)
+		return baseMsg{name, snap, err}
+	}
+}
+
+func (m *Model) baseLoaded(msg baseMsg) tea.Cmd {
+	if msg.err != nil {
+		return m.fail(msg.err)
+	}
+	m.opts.Base = ""
+	m.scope = scope{}
+	if err := m.store.Update(func(d *review.Data) { d.Base = msg.name }); err != nil {
+		return m.fail(err)
+	}
+	return m.refresh()
+}
+
+func (m *Model) drawPicker(c *canvas) {
+	t := m.theme
+	w, h := min(56, c.w-2), min(16, c.h-2)
+	box := rect{(c.w - w) / 2, (c.h - h) / 2, w, h}
+	m.hits = nil
+	m.onClick(rect{0, 0, c.w, c.h}, func() tea.Cmd { m.mode = modeNormal; return nil })
+	c.fill(box, t.bar)
+	m.onClick(box, func() tea.Cmd { return nil })
+	c.put(box.x+3, box.y+1, box.x+w, "Compare with", t.text, true)
+	c.right(box.x+w-3, box.y+1, "enter select   esc close", t.soft, false)
+	c.fill(rect{box.x + 2, box.y + 3, w - 4, 1}, t.panel)
+	field := w - 6
+	text := ansi.Truncate(m.picker.input.View(), field, "")
+	c.block(box.x+3, box.y+3, ansi.StringWidth(text), text)
+	choices := m.picker.choices()
+	visible := h - 6
+	if len(choices) == 0 {
+		c.put(box.x+3, box.y+5, box.x+w-3, "No branch has this name. enter tries it as a commit.", t.faint, false)
+	}
+	top := max(0, m.picker.cursor-visible+1)
+	for y := 0; y < visible && top+y < len(choices); y++ {
+		i := top + y
+		line := rect{box.x + 2, box.y + 5 + y, w - 4, 1}
+		if i == m.picker.cursor {
+			c.fill(line, t.focus)
+		}
+		name := choices[i]
+		c.put(line.x+1, line.y, line.x+line.w-1, truncate(clean(name), line.w-2), t.text, i == m.picker.cursor)
+		m.onClick(line, func() tea.Cmd { return m.setBase(name) })
+	}
+}

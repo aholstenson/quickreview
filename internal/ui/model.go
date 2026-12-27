@@ -1,0 +1,583 @@
+// Package ui is the interactive review in the terminal.
+package ui
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/textinput"
+
+	"github.com/aholstenson/quickreview/internal/diff"
+	"github.com/aholstenson/quickreview/internal/git"
+	"github.com/aholstenson/quickreview/internal/highlight"
+	"github.com/aholstenson/quickreview/internal/review"
+)
+
+type panel int
+
+const (
+	panelFiles panel = iota
+	panelCommits
+	panelComments
+	panelDiff
+)
+
+type mode int
+
+const (
+	modeNormal mode = iota
+	modeEdit
+	modePreview
+	modeHelp
+	modePicker
+	modeDelete
+)
+
+// scope selects the changes on the screen. The zero value is the whole branch.
+type scope struct {
+	work   bool
+	commit string
+}
+
+// Options are the start options of the program.
+type Options struct {
+	// Base is the branch from the command line, or empty.
+	Base     string
+	Theme    string
+	Settings Settings
+}
+
+// Model is the state of the program.
+type Model struct {
+	ctx      context.Context
+	repo     *git.Repo
+	opts     Options
+	settings Settings
+
+	theme      *theme
+	themeKnown bool
+	width      int
+	height     int
+	now        func() time.Time
+	// after sends a message later. Tests replace it.
+	after func(time.Duration, tea.Msg) tea.Cmd
+	// steadyCursor stops the blinking of the text cursor.
+	steadyCursor bool
+
+	snap    *git.Snapshot
+	store   *review.Store
+	loading bool
+	// reload is true when a new load must start after the current load.
+	reload  bool
+	loadErr error
+
+	hideUncommitted bool
+	hideResolved    bool
+	scope           scope
+	doc             *document
+	commitDocs      map[string]*document
+	folded          map[string]bool
+	rows            *rowSet
+	rowWidth        int
+
+	mode       mode
+	focus      panel
+	sideTab    panel
+	cursor     int
+	top        int
+	selection  *linePos
+	lists      [3]list
+	listStates [3]listState
+
+	draft       *review.Comment
+	draftBody   string
+	editor      textarea.Model
+	discardNext bool
+	// pendingNote is a comment to show when its commit is ready.
+	pendingNote string
+
+	preview     previewState
+	helpTop     int
+	picker      pickerState
+	deleteID    string
+	toast       toast
+	toastSerial int
+
+	hits  []hit
+	mouse mouseState
+}
+
+// list is the cursor and the scroll position of a side panel.
+type list struct{ cursor, top int }
+
+type toast struct {
+	id          int
+	title, text string
+	isError     bool
+}
+
+// hit is an area of the screen that reacts to a click.
+type hit struct {
+	area   rect
+	action func() tea.Cmd
+}
+
+// New returns the start state.
+func New(ctx context.Context, repo *git.Repo, opts Options) *Model {
+	m := &Model{
+		ctx: ctx, repo: repo, opts: opts, settings: opts.Settings,
+		theme: &darkTheme, now: time.Now, loading: true,
+		commitDocs: map[string]*document{}, folded: map[string]bool{},
+		focus: panelDiff,
+		after: func(d time.Duration, msg tea.Msg) tea.Cmd {
+			return tea.Tick(d, func(time.Time) tea.Msg { return msg })
+		},
+	}
+	switch opts.Theme {
+	case "light":
+		m.theme, m.themeKnown = &lightTheme, true
+	case "dark":
+		m.themeKnown = true
+	}
+	return m
+}
+
+type loadedMsg struct {
+	snap     *git.Snapshot
+	store    *review.Store
+	anchored []review.Comment
+	notice   string
+	err      error
+}
+
+type commitMsg struct {
+	hash string
+	doc  *document
+	err  error
+}
+
+type highlightMsg struct {
+	file               *docFile
+	oldLines, newLines [][]highlight.Span
+}
+
+type toastDoneMsg struct{ id int }
+
+// Init starts the first load.
+func (m *Model) Init() tea.Cmd {
+	cmds := []tea.Cmd{m.load()}
+	if !m.themeKnown {
+		cmds = append(cmds, tea.RequestBackgroundColor)
+	}
+	return tea.Batch(cmds...)
+}
+
+// load reads the branch, and moves the comments to the new lines.
+func (m *Model) load() tea.Cmd {
+	m.loading = true
+	ctx, repo, base := m.ctx, m.repo, m.opts.Base
+	return func() tea.Msg {
+		var msg loadedMsg
+		branch, detached, err := repo.CurrentBranch(ctx)
+		if err == nil {
+			if msg.store, msg.err = review.OpenStore(repo.CommonDir, branch, detached); msg.err != nil {
+				return msg
+			}
+			if base == "" {
+				base = msg.store.Data.Base
+			}
+		}
+		msg.snap, msg.err = repo.Load(ctx, base)
+		if msg.err != nil && m.opts.Base == "" && base != "" {
+			// The saved base can be a branch that does not exist now.
+			if msg.snap, msg.err = repo.Load(ctx, ""); msg.err == nil {
+				msg.notice = "The branch " + base + " is gone. Now compared with " + msg.snap.Base + "."
+			}
+		}
+		if msg.err != nil {
+			return msg
+		}
+		if msg.store == nil {
+			if msg.store, msg.err = review.OpenStore(repo.CommonDir, msg.snap.Branch, msg.snap.Detached); msg.err != nil {
+				return msg
+			}
+		}
+		msg.anchored = review.Reanchor(msg.store.Data.Comments, source(ctx, repo, msg.snap))
+		return msg
+	}
+}
+
+func source(ctx context.Context, repo *git.Repo, s *git.Snapshot) review.Source {
+	src := review.Source{All: s.All, Commits: map[string]bool{}}
+	for _, c := range s.Commits {
+		src.Commits[c.Hash] = true
+	}
+	type key struct {
+		side review.Side
+		path string
+	}
+	type value struct {
+		text string
+		ok   bool
+	}
+	cache := map[key]value{}
+	src.Content = func(side review.Side, path string) (string, bool) {
+		k := key{side, path}
+		v, found := cache[k]
+		if !found {
+			rev := git.WorkTree
+			if side == review.Old {
+				rev = s.MergeBase
+			}
+			v.text, v.ok = repo.Content(ctx, rev, path)
+			cache[k] = v
+		}
+		return v.text, v.ok
+	}
+	return src
+}
+
+// Update handles one message.
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	cmd := m.update(msg)
+	return m, tea.Batch(cmd, m.askHighlight())
+}
+
+func (m *Model) update(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.rebuild()
+		return nil
+	case tea.BackgroundColorMsg:
+		if !m.themeKnown {
+			m.themeKnown = true
+			if !msg.IsDark() {
+				m.theme = &lightTheme
+			}
+			m.styleEditor()
+			m.buildPreview()
+		}
+		return nil
+	case tea.FocusMsg:
+		// The code can change while the user works with the agent.
+		return m.refresh()
+	case loadedMsg:
+		return m.loaded(msg)
+	case commitMsg:
+		if msg.err != nil {
+			return m.fail(msg.err)
+		}
+		m.commitDocs[msg.hash] = msg.doc
+		if m.scope.commit == msg.hash {
+			m.showScope()
+		}
+		return nil
+	case highlightMsg:
+		msg.file.setHighlight(msg.oldLines, msg.newLines)
+		return nil
+	case toastDoneMsg:
+		if m.toast.id == msg.id {
+			m.toast = toast{}
+		}
+		return nil
+	case copiedMsg:
+		if msg.direct {
+			return m.say("✓ Copied "+plural(msg.count, "comment"), "Paste them into your agent.")
+		}
+		return m.say("✓ Sent "+plural(msg.count, "comment")+" to the terminal", "If the paste is empty, permit clipboard access in the terminal settings.")
+	case baseMsg:
+		return m.baseLoaded(msg)
+	case branchesMsg:
+		return m.openPicker(msg)
+	case editedMsg:
+		return m.externalEditDone(msg)
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
+	case tea.KeyPressMsg:
+		return m.handleKey(msg)
+	}
+	switch m.mode {
+	case modeEdit:
+		return m.updateEditor(msg)
+	case modePicker:
+		return m.updatePicker(msg)
+	}
+	return nil
+}
+
+// refresh reads the repository again. It keeps the position on the screen.
+func (m *Model) refresh() tea.Cmd {
+	if m.loading {
+		m.reload = true
+		return nil
+	}
+	return m.load()
+}
+
+func (m *Model) loaded(msg loadedMsg) tea.Cmd {
+	m.loading = false
+	var next tea.Cmd
+	if m.reload {
+		m.reload = false
+		next = m.load()
+	}
+	if msg.err != nil {
+		if m.snap == nil {
+			m.loadErr = msg.err
+			return next
+		}
+		return tea.Batch(next, m.fail(msg.err))
+	}
+	first := m.snap == nil
+	m.loadErr = nil
+	if !first && m.snap.Branch != msg.snap.Branch {
+		m.scope = scope{}
+		m.commitDocs = map[string]*document{}
+	}
+	m.snap, m.store = msg.snap, msg.store
+	// The user can save a comment while the load runs. The store in the message
+	// does not have that comment.
+	err := m.store.Reload()
+	if err == nil && anchorsChanged(&m.store.Data, msg.anchored) {
+		err = m.store.Update(func(d *review.Data) { applyAnchors(d, msg.anchored) })
+	}
+	if m.scope.commit != "" && !slices.ContainsFunc(m.snap.Commits, func(c git.Commit) bool { return c.Hash == m.scope.commit }) {
+		m.scope = scope{}
+	}
+	if m.scope.work && len(m.snap.Work) == 0 {
+		m.scope = scope{}
+	}
+	cmd := m.showScope()
+	if first {
+		m.cursor, m.top = 0, 0
+		m.moveTo(m.nextStop(-1, 1))
+		m.top = 0
+	}
+	if err != nil {
+		cmd = tea.Batch(cmd, m.fail(err))
+	} else if msg.notice != "" {
+		cmd = tea.Batch(cmd, m.say("Base branch", msg.notice))
+	}
+	return tea.Batch(next, cmd)
+}
+
+func anchorsChanged(d *review.Data, anchored []review.Comment) bool {
+	return slices.ContainsFunc(anchored, func(a review.Comment) bool {
+		c := d.Get(a.ID)
+		return c != nil && (a.Path != c.Path || a.Start != c.Start || a.End != c.End ||
+			a.Uncommitted != c.Uncommitted || a.Outdated != c.Outdated)
+	})
+}
+
+// applyAnchors changes only the position. The user can edit a comment while
+// the load runs.
+func applyAnchors(d *review.Data, anchored []review.Comment) {
+	for _, a := range anchored {
+		if c := d.Get(a.ID); c != nil {
+			c.Path, c.Start, c.End = a.Path, a.Start, a.End
+			c.Uncommitted, c.Outdated = a.Uncommitted, a.Outdated
+		}
+	}
+}
+
+// showScope puts the changes of the current scope on the screen.
+func (m *Model) showScope() tea.Cmd {
+	if m.snap == nil {
+		return nil
+	}
+	m.selection = nil
+	m.syncCommit()
+	s := m.snap
+	switch {
+	case m.scope.commit != "":
+		doc := m.commitDocs[m.scope.commit]
+		if doc == nil {
+			i := slices.IndexFunc(s.Commits, func(c git.Commit) bool { return c.Hash == m.scope.commit })
+			if i < 0 {
+				return nil
+			}
+			return m.loadCommit(s.Commits[i])
+		}
+		m.setDocument(doc)
+	case m.scope.work:
+		m.setDocument(newDocument(s.Work, s.Head, git.WorkTree, nil))
+	case m.hideUncommitted:
+		m.setDocument(newDocument(s.Committed, s.MergeBase, s.Head, nil))
+	default:
+		m.setDocument(newDocument(s.All, s.MergeBase, git.WorkTree, nil))
+	}
+	return nil
+}
+
+func (m *Model) loadCommit(c git.Commit) tea.Cmd {
+	ctx, repo := m.ctx, m.repo
+	return func() tea.Msg {
+		files, err := repo.CommitDiff(ctx, c.Hash)
+		if err != nil {
+			return commitMsg{hash: c.Hash, err: err}
+		}
+		return commitMsg{hash: c.Hash, doc: newDocument(files, repo.Parent(ctx, c.Hash), c.Hash, &c)}
+	}
+}
+
+func (m *Model) setDocument(d *document) {
+	old := m.doc
+	var where position
+	if old != nil && m.rows != nil {
+		where = m.position()
+	}
+	if old != nil && old != d {
+		// Keep the colors of files that did not change.
+		known := map[string]*docFile{}
+		for _, f := range old.files {
+			if f.spans != nil {
+				known[f.fingerprint] = f
+			}
+		}
+		for _, f := range d.files {
+			if k := known[f.fingerprint]; k != nil && f.spans == nil && sameShape(k.File, f.File) {
+				f.spans, f.highlightAsked = k.spans, true
+			}
+		}
+	}
+	m.doc = d
+	m.build()
+	m.restore(where)
+	m.buildPreview()
+	if id := m.pendingNote; id != "" {
+		m.pendingNote = ""
+		m.showNote(id)
+	}
+}
+
+// shownCommit returns the commit that the document shows a version of, or an
+// empty string when it shows the working tree and the base.
+func (m *Model) shownCommit() string {
+	switch {
+	case m.scope.commit != "":
+		return m.scope.commit
+	case m.scope.work || m.hideUncommitted:
+		return m.snap.Head
+	}
+	return ""
+}
+
+func sameShape(a, b *diff.File) bool {
+	return slices.EqualFunc(a.Hunks, b.Hunks, func(a, b diff.Hunk) bool { return len(a.Lines) == len(b.Lines) })
+}
+
+// rebuild makes the rows again after a change of the comments or the size, and
+// keeps the cursor on the same item.
+func (m *Model) rebuild() {
+	if m.doc == nil {
+		return
+	}
+	var where position
+	if m.rows != nil {
+		where = m.position()
+	}
+	m.build()
+	m.restore(where)
+	m.buildPreview()
+}
+
+func (m *Model) build() {
+	m.rowWidth = m.layout().diff.w
+	if m.draft != nil {
+		m.sizeEditor()
+	}
+	m.rows = buildRows(m.doc, rowOptions{
+		width:        m.rowWidth,
+		comments:     m.store.Data.Comments,
+		draft:        m.draft,
+		editorRows:   m.editorRows(),
+		hideResolved: m.hideResolved,
+		scopeCommit:  m.shownCommit(),
+		wholeBranch:  m.scope == scope{} && !m.hideUncommitted,
+		folded:       m.isFolded,
+	})
+}
+
+func (m *Model) isFolded(f *docFile) bool {
+	if v, ok := m.folded[f.fingerprint]; ok {
+		return v
+	}
+	return m.isViewed(f) || f.added+f.removed > largeFile
+}
+
+func (m *Model) isViewed(f *docFile) bool {
+	return slices.Contains(m.store.Data.Viewed, f.fingerprint)
+}
+
+// askHighlight starts the coloring of the files that are on the screen or near
+// it.
+func (m *Model) askHighlight() tea.Cmd {
+	if m.doc == nil || m.rows == nil {
+		return nil
+	}
+	h := m.layout().diff.h
+	var cmds []tea.Cmd
+	for i := max(0, m.top-h); i < min(len(m.rows.rows), m.top+2*h); i++ {
+		r := &m.rows.rows[i]
+		if r.kind != rowLine {
+			continue
+		}
+		f := m.doc.files[r.file]
+		if f.highlightAsked {
+			continue
+		}
+		f.highlightAsked = true
+		ctx, repo, oldRev, newRev := m.ctx, m.repo, m.doc.oldRev, m.doc.newRev
+		cmds = append(cmds, func() tea.Msg {
+			msg := highlightMsg{file: f}
+			if f.Status != diff.StatusAdded {
+				if text, ok := repo.Content(ctx, oldRev, f.OldPath); ok {
+					msg.oldLines = highlight.Lines(f.OldPath, text)
+				}
+			}
+			if f.Status != diff.StatusDeleted {
+				if text, ok := repo.Content(ctx, newRev, f.Path); ok {
+					msg.newLines = highlight.Lines(f.Path, text)
+				}
+			}
+			return msg
+		})
+	}
+	return tea.Batch(cmds...)
+}
+
+// change saves a change of the review and shows it.
+func (m *Model) change(f func(*review.Data)) tea.Cmd {
+	err := m.store.Update(f)
+	m.rebuild()
+	if err != nil {
+		return m.fail(err)
+	}
+	return nil
+}
+
+func (m *Model) say(title, text string) tea.Cmd {
+	return m.showToast(toast{title: title, text: text}, 4*time.Second)
+}
+
+func (m *Model) fail(err error) tea.Cmd {
+	return m.showToast(toast{title: "Error", text: clean(err.Error()), isError: true}, 10*time.Second)
+}
+
+func (m *Model) showToast(t toast, d time.Duration) tea.Cmd {
+	m.toastSerial++
+	t.id = m.toastSerial
+	m.toast = t
+	return m.after(d, toastDoneMsg{t.id})
+}
+
+type pickerState struct {
+	input    textinput.Model
+	branches []string
+	cursor   int
+}

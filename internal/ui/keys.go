@@ -1,0 +1,438 @@
+package ui
+
+import (
+	"slices"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/aholstenson/quickreview/internal/review"
+)
+
+func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
+	switch m.mode {
+	case modeEdit:
+		return m.editorKey(msg)
+	case modePicker:
+		return m.pickerKey(msg)
+	}
+	return m.press(msg.String())
+}
+
+// press handles a key by name. A click on a key hint also comes here.
+func (m *Model) press(key string) tea.Cmd {
+	switch key {
+	case "ctrl+c":
+		return tea.Quit
+	case "ctrl+z":
+		return tea.Suspend
+	}
+	if m.mode == modeHelp {
+		return m.helpKey(key)
+	}
+	if m.snap == nil {
+		switch key {
+		case "q", "esc":
+			return tea.Quit
+		case "ctrl+r":
+			return m.refresh()
+		}
+		return nil
+	}
+	switch m.mode {
+	case modeDelete:
+		return m.deleteKey(key)
+	case modePreview:
+		return m.previewKey(key)
+	}
+	if cmd, ok := m.commonKey(key); ok {
+		return cmd
+	}
+	if m.focus == panelDiff {
+		return m.diffKey(key)
+	}
+	return m.listKey(key)
+}
+
+func (m *Model) commonKey(key string) (tea.Cmd, bool) {
+	switch key {
+	case "q":
+		return tea.Quit, true
+	case "?":
+		m.mode, m.helpTop = modeHelp, 0
+	case "tab":
+		m.setFocus((m.focus + 1) % 4)
+	case "shift+tab":
+		m.setFocus((m.focus + 3) % 4)
+	case "1", "2", "3", "4":
+		m.setFocus(panel(key[0] - '1'))
+	case "L":
+		m.settings.TopPanel = !m.settings.TopPanel
+		m.settings.save()
+		m.rebuild()
+	case "+", "=":
+		m.resizePanel(1)
+	case "-", "_":
+		m.resizePanel(-1)
+	case "u":
+		return m.toggleUncommitted(), true
+	case "H":
+		m.hideResolved = !m.hideResolved
+		m.rebuild()
+		text := "Resolved comments show."
+		if m.hideResolved {
+			text = "Resolved comments are hidden."
+		}
+		return m.say("Comments", text), true
+	case "b":
+		return m.loadBranches(), true
+	case "ctrl+r":
+		return tea.Batch(m.refresh(), m.say("Reload", "Reading the changes again.")), true
+	case "y":
+		return m.copyReview(), true
+	case "p":
+		m.openPreview()
+	case "R":
+		return m.commentOnReview(), true
+	case "space":
+		return m.toggleViewed(m.currentFile()), true
+	case "C":
+		return m.commentOnFile(m.currentFile()), true
+	case "[":
+		if f := m.currentFile(); len(m.rows.fileRow) > 0 && m.cursor > m.rows.fileRow[f] {
+			m.showFile(f)
+		} else {
+			m.showFile(f - 1)
+		}
+	case "]":
+		m.showFile(m.currentFile() + 1)
+	case "{":
+		m.moveChange(-1)
+	case "}":
+		m.moveChange(1)
+	case "n":
+		m.moveNote(1)
+	case "N":
+		m.moveNote(-1)
+	case "e", "r", "x":
+		c := m.noteAtCursor()
+		if c == nil {
+			return m.say("No comment here", "Move to a comment first. n goes to the next comment."), true
+		}
+		switch key {
+		case "e":
+			return m.edit(*c), true
+		case "r":
+			return m.toggleResolved(c.ID), true
+		default:
+			if c.IsFlag() {
+				return m.deleteNote(c.ID), true
+			}
+			m.mode, m.deleteID = modeDelete, c.ID
+		}
+	case "esc":
+		switch {
+		case m.selection != nil:
+			m.selection = nil
+		case m.scope != scope{}:
+			m.scope = scope{}
+			m.lists[panelCommits].cursor = 0
+			return m.showScope(), true
+		default:
+			m.focus = panelDiff
+		}
+	default:
+		return nil, false
+	}
+	return nil, true
+}
+
+func (m *Model) setFocus(p panel) {
+	m.focus = p
+	if p != panelDiff {
+		m.sideTab = p
+		m.selection = nil
+	}
+}
+
+func (m *Model) diffKey(key string) tea.Cmd {
+	if len(m.rows.rows) == 0 {
+		return nil
+	}
+	half := max(1, m.layout().diff.h/2)
+	switch key {
+	case "j", "down":
+		m.moveLines(1)
+	case "k", "up":
+		m.moveLines(-1)
+	case "ctrl+d":
+		m.movePage(half)
+	case "ctrl+u":
+		m.movePage(-half)
+	case "pgdown", "ctrl+f":
+		m.movePage(2 * half)
+	case "pgup", "ctrl+b":
+		m.movePage(-2 * half)
+	case "g", "home":
+		m.selection = nil
+		m.moveTo(m.nextStop(-1, 1))
+		m.top = 0
+	case "G", "end":
+		m.selection = nil
+		m.moveTo(m.nextStop(len(m.rows.rows), -1))
+		m.top = len(m.rows.rows)
+		m.clampTop()
+	case "v", "V":
+		if m.selection != nil {
+			m.selection = nil
+		} else {
+			m.startSelection()
+		}
+	case "shift+down", "J":
+		m.startSelection()
+		m.moveLines(1)
+	case "shift+up", "K":
+		m.startSelection()
+		m.moveLines(-1)
+	case "c":
+		return m.commentOnLines()
+	case "f":
+		return m.flagLines()
+	case "enter":
+		r := m.rows.rows[m.cursor]
+		switch r.kind {
+		case rowFile:
+			m.toggleFold(r.file)
+		case rowNote:
+			return m.edit(*m.store.Data.Get(r.note))
+		case rowLine:
+			return m.commentOnLines()
+		}
+	}
+	return nil
+}
+
+func (m *Model) startSelection() {
+	if r := m.rows.rows[m.cursor]; m.selection == nil && r.kind == rowLine {
+		m.selection = &linePos{r.file, r.hunk, r.line}
+	}
+}
+
+func (m *Model) listKey(key string) tea.Cmd {
+	n := m.listLen(m.focus)
+	l := &m.lists[m.focus]
+	switch key {
+	case "j", "down":
+		return m.selectItem(m.focus, l.cursor+1)
+	case "k", "up":
+		return m.selectItem(m.focus, l.cursor-1)
+	case "ctrl+d", "pgdown":
+		return m.selectItem(m.focus, min(l.cursor+10, n-1))
+	case "ctrl+u", "pgup":
+		return m.selectItem(m.focus, max(l.cursor-10, 0))
+	case "g", "home":
+		return m.selectItem(m.focus, 0)
+	case "G", "end":
+		return m.selectItem(m.focus, n-1)
+	case "c":
+		if m.focus == panelFiles {
+			return m.commentOnFile(m.currentFile())
+		}
+	case "enter":
+		var cmd tea.Cmd
+		if items := m.commentItems(); m.focus == panelComments && l.cursor < len(items) {
+			cmd = m.openNote(items[l.cursor].ID)
+		}
+		m.focus = panelDiff
+		return cmd
+	}
+	return nil
+}
+
+func (m *Model) listLen(p panel) int {
+	switch p {
+	case panelFiles:
+		return len(m.doc.files)
+	case panelCommits:
+		return len(m.commitItems())
+	case panelComments:
+		return len(m.commentItems())
+	}
+	return 0
+}
+
+// selectItem moves the cursor of a side panel and shows the item in the diff.
+func (m *Model) selectItem(p panel, i int) tea.Cmd {
+	if i < 0 || i >= m.listLen(p) {
+		return nil
+	}
+	m.lists[p].cursor = i
+	switch p {
+	case panelFiles:
+		m.showFile(i)
+	case panelCommits:
+		if s := m.commitItems()[i]; s != m.scope {
+			m.scope = s
+			return m.showScope()
+		}
+	case panelComments:
+		m.showNote(m.commentItems()[i].ID)
+	}
+	return nil
+}
+
+// commitItems returns the scope of each row in the commits panel.
+func (m *Model) commitItems() []scope {
+	out := []scope{{}}
+	if len(m.snap.Work) > 0 && !m.hideUncommitted {
+		out = append(out, scope{work: true})
+	}
+	for _, c := range m.snap.Commits {
+		out = append(out, scope{commit: c.Hash})
+	}
+	return out
+}
+
+func (m *Model) toggleUncommitted() tea.Cmd {
+	if len(m.snap.Work) == 0 {
+		return m.say("Uncommitted changes", "There are none.")
+	}
+	m.hideUncommitted = !m.hideUncommitted
+	if m.scope.work {
+		m.scope = scope{}
+	}
+	m.syncCommit()
+	return m.showScope()
+}
+
+func (m *Model) syncCommit() {
+	m.lists[panelCommits].cursor = max(0, slices.Index(m.commitItems(), m.scope))
+}
+
+func (m *Model) toggleFold(file int) {
+	if file < len(m.doc.files) {
+		f := m.doc.files[file]
+		m.folded[f.fingerprint] = !m.isFolded(f)
+		m.selection = nil
+		m.rebuild()
+	}
+}
+
+// toggleViewed marks a file as viewed, folds it and goes to the next file.
+func (m *Model) toggleViewed(file int) tea.Cmd {
+	if file >= len(m.doc.files) {
+		return nil
+	}
+	f := m.doc.files[file]
+	viewed := !m.isViewed(f)
+	delete(m.folded, f.fingerprint)
+	m.selection = nil
+	cmd := m.change(func(d *review.Data) {
+		d.Viewed = slices.DeleteFunc(d.Viewed, func(s string) bool { return s == f.fingerprint })
+		if viewed {
+			d.Viewed = append(d.Viewed, f.fingerprint)
+		}
+	})
+	if viewed && file+1 < len(m.doc.files) {
+		m.moveTo(m.rows.fileRow[file+1])
+	} else {
+		m.moveTo(m.rows.fileRow[file])
+	}
+	return cmd
+}
+
+func (m *Model) commentOnLines() tea.Cmd {
+	fi, hunk, first, last, ok := m.selectedLines()
+	if !ok {
+		if m.cursor < len(m.rows.rows) {
+			switch r := m.rows.rows[m.cursor]; r.kind {
+			case rowFile:
+				return m.commentOnFile(r.file)
+			case rowNote:
+				return m.edit(*m.store.Data.Get(r.note))
+			}
+		}
+		return nil
+	}
+	// Text for a flag replaces the flag.
+	if c := m.noteAtCursor(); c != nil && c.IsFlag() && m.selection == nil {
+		return m.edit(*c)
+	}
+	c := review.OnDiffLines(m.doc.files[fi].File, hunk, first, last)
+	return m.edit(c)
+}
+
+func (m *Model) flagLines() tea.Cmd {
+	fi, hunk, first, last, ok := m.selectedLines()
+	if !ok {
+		return m.say("No line here", "Move to a line to flag it.")
+	}
+	if c := m.noteAtCursor(); c != nil && c.IsFlag() && m.selection == nil {
+		return m.deleteNote(c.ID)
+	}
+	c := m.anchor(review.OnDiffLines(m.doc.files[fi].File, hunk, first, last))
+	m.selection = nil
+	return m.change(func(d *review.Data) { d.Put(c) })
+}
+
+func (m *Model) commentOnFile(file int) tea.Cmd {
+	if file >= len(m.doc.files) {
+		return nil
+	}
+	return m.edit(review.Comment{ID: review.NewID(), Path: m.doc.files[file].Path, Created: m.now()})
+}
+
+// commentOnReview edits the comment on the whole review. There is only one.
+func (m *Model) commentOnReview() tea.Cmd {
+	for _, c := range m.store.Data.Comments {
+		if c.OnReview() && !c.Resolved {
+			return m.edit(c)
+		}
+	}
+	return m.edit(review.Comment{ID: review.NewID(), Created: m.now()})
+}
+
+// anchor connects a new comment to the working tree. When the working tree
+// does not have the lines, the comment stays on the commit.
+func (m *Model) anchor(c review.Comment) review.Comment {
+	if !c.OnLines() {
+		return c
+	}
+	moved := review.Reanchor([]review.Comment{c}, source(m.ctx, m.repo, m.snap))[0]
+	commit := m.shownCommit()
+	if !moved.Outdated || commit == "" {
+		return moved
+	}
+	c.Commit = commit
+	return c
+}
+
+func (m *Model) toggleResolved(id string) tea.Cmd {
+	return m.change(func(d *review.Data) {
+		if c := d.Get(id); c != nil {
+			c.Resolved = !c.Resolved
+		}
+	})
+}
+
+func (m *Model) deleteNote(id string) tea.Cmd {
+	cmd := m.change(func(d *review.Data) { d.Delete(id) })
+	l := &m.lists[panelComments]
+	l.cursor = max(0, min(l.cursor, len(m.commentItems())-1))
+	return cmd
+}
+
+func (m *Model) deleteKey(key string) tea.Cmd {
+	m.mode = modeNormal
+	if key == "y" || key == "x" {
+		return m.deleteNote(m.deleteID)
+	}
+	return nil
+}
+
+func (m *Model) copyReview() tea.Cmd {
+	d := m.markdown()
+	if d.Count == 0 {
+		return m.say("Nothing to copy", "There are no open comments. c adds one.")
+	}
+	return copyText(d.Text, d.Count)
+}

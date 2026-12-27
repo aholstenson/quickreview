@@ -1,0 +1,627 @@
+package ui
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"charm.land/bubbles/v2/cursor"
+
+	"github.com/aholstenson/quickreview/internal/git"
+	"github.com/aholstenson/quickreview/internal/review"
+)
+
+const middlewareBefore = `package server
+
+import (
+	"net/http"
+
+	"github.com/acme/gateway/internal/throttle"
+)
+
+// Clients over the limit get status 429.
+func withThrottle(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if throttle.Exceeded(r.RemoteAddr) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+`
+
+const middlewareCommitted = `package server
+
+import (
+	"net/http"
+
+	"github.com/acme/gateway/internal/ratelimit"
+)
+
+// Clients over the limit get status 429.
+func withRateLimit(l *ratelimit.Limiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := clientKey(r)
+		if ok, wait := l.Allow(key); !ok {
+			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// clientKey identifies the caller by API key, then by address.
+func clientKey(r *http.Request) string {
+	if k := r.Header.Get("X-API-Key"); k != "" {
+		return k
+	}
+	return r.RemoteAddr
+}
+`
+
+const retryLine = `w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())))`
+
+var middlewareWork = strings.NewReplacer(
+	"\t\"net/http\"\n", "\t\"net/http\"\n\t\"strconv\"\n",
+	"\t\t\thttp.Error", "\t\t\t"+retryLine+"\n\t\t\thttp.Error",
+).Replace(middlewareCommitted)
+
+func TestMain(m *testing.M) {
+	// The git settings of the user must not change the results.
+	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	os.Exit(m.Run())
+}
+
+type app struct {
+	*Model
+	t   *testing.T
+	dir string
+}
+
+// newApp starts the program on a branch with two commits and some uncommitted
+// work.
+func newApp(t *testing.T, w, h int) *app {
+	t.Helper()
+	a := &app{t: t, dir: t.TempDir()}
+	a.git("init", "-q", "-b", "main")
+	a.git("config", "user.name", "Mira Lindqvist")
+	a.git("config", "user.email", "mira@example.com")
+	a.write("config/default.yaml", "addr: \":8080\"\nstore:\n  path: ./data\n")
+	a.write("internal/server/middleware.go", middlewareBefore)
+	a.write("internal/throttle/throttle.go", "package throttle\n")
+	a.git("add", "-A")
+	a.git("commit", "-q", "-m", "Start")
+	a.git("checkout", "-q", "-b", "feat/rate-limit")
+	a.write("config/default.yaml", "addr: \":8080\"\nstore:\n  path: ./data\nlimits:\n  per_minute: 120\n")
+	a.git("commit", "-q", "-a", "-m", "Read limits from config")
+	a.write("internal/server/middleware.go", middlewareCommitted)
+	a.git("rm", "-q", "internal/throttle/throttle.go")
+	a.git("commit", "-q", "-a", "-m", "Use limiter in the server")
+	a.write("internal/server/middleware.go", middlewareWork)
+	a.write("docs/limits.md", "# Limits\n")
+	a.start(w, h)
+	return a
+}
+
+func (a *app) start(w, h int) {
+	a.t.Helper()
+	repo, err := git.Open(context.Background(), a.dir)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	a.Model = New(context.Background(), repo, Options{Theme: "dark"})
+	a.steadyCursor = true
+	a.after = func(time.Duration, tea.Msg) tea.Cmd { return nil }
+	a.send(tea.WindowSizeMsg{Width: w, Height: h})
+	a.run(a.Init())
+	if a.snap == nil {
+		a.t.Fatalf("the first load failed: %v", a.loadErr)
+	}
+}
+
+func (a *app) git(args ...string) {
+	a.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = a.dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		a.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func (a *app) write(path, text string) {
+	a.t.Helper()
+	full := filepath.Join(a.dir, path)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		a.t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+func (a *app) send(msg tea.Msg) {
+	_, cmd := a.Update(msg)
+	a.run(cmd)
+}
+
+// run executes commands until there are none left. It drops the cursor blink,
+// because that never ends.
+func (a *app) run(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	switch msg := cmd().(type) {
+	case nil, cursor.BlinkMsg:
+	case tea.BatchMsg:
+		for _, c := range msg {
+			a.run(c)
+		}
+	default:
+		a.send(msg)
+	}
+}
+
+func (a *app) keys(keys ...string) {
+	a.t.Helper()
+	special := map[string]tea.KeyPressMsg{
+		"enter": {Code: tea.KeyEnter}, "esc": {Code: tea.KeyEscape}, "tab": {Code: tea.KeyTab},
+		"space": {Code: tea.KeySpace, Text: " "}, "ctrl+s": {Code: 's', Mod: tea.ModCtrl},
+		"ctrl+d": {Code: 'd', Mod: tea.ModCtrl}, "down": {Code: tea.KeyDown},
+	}
+	for _, k := range keys {
+		msg, ok := special[k]
+		if !ok {
+			msg = tea.KeyPressMsg{Code: []rune(k)[0], Text: k}
+		}
+		a.send(msg)
+		a.View()
+	}
+}
+
+func (a *app) screen() string {
+	c := a.draw()
+	var b strings.Builder
+	for y := range c.h {
+		line := ""
+		for x := 0; x < c.w; x++ {
+			if s, ok := c.styled[y]; ok && s.x == x {
+				line += stripANSI(s.text)
+				x += s.w - 1
+				continue
+			}
+			line += c.at(x, y).text
+		}
+		b.WriteString(strings.TrimRight(line, " ") + "\n")
+	}
+	return b.String()
+}
+
+func stripANSI(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0x1b {
+			for i < len(s) && s[i] != 'm' {
+				i++
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func (a *app) want(parts ...string) {
+	a.t.Helper()
+	s := a.screen()
+	for _, p := range parts {
+		if !strings.Contains(s, p) {
+			a.t.Errorf("the screen does not show %q:\n%s", p, s)
+		}
+	}
+}
+
+func (a *app) wantNot(parts ...string) {
+	a.t.Helper()
+	s := a.screen()
+	for _, p := range parts {
+		if strings.Contains(s, p) {
+			a.t.Errorf("the screen shows %q:\n%s", p, s)
+		}
+	}
+}
+
+// goTo moves the cursor to the first line with this text.
+func (a *app) goTo(text string) {
+	a.t.Helper()
+	for i, r := range a.rows.rows {
+		if r.kind == rowLine && strings.Contains(a.doc.files[r.file].Hunks[r.hunk].Lines[r.line].Text, text) {
+			a.focus = panelDiff
+			a.moveTo(i)
+			return
+		}
+	}
+	a.t.Fatalf("no line contains %q", text)
+}
+
+func (a *app) comment(text string) {
+	a.t.Helper()
+	a.keys("c")
+	if a.mode != modeEdit {
+		a.t.Fatal("the editor is not open")
+	}
+	a.send(tea.PasteMsg{Content: text})
+	a.keys("ctrl+s")
+	if a.mode != modeNormal {
+		a.t.Fatal("the editor did not close")
+	}
+}
+
+func (a *app) find(text string) (x, y int) {
+	a.t.Helper()
+	for y, line := range strings.Split(a.screen(), "\n") {
+		if i := strings.Index(line, text); i >= 0 {
+			return len([]rune(line[:i])), y
+		}
+	}
+	a.t.Fatalf("the screen does not show %q:\n%s", text, a.screen())
+	return 0, 0
+}
+
+func (a *app) click(text string) {
+	a.t.Helper()
+	x, y := a.find(text)
+	a.send(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	a.send(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft})
+	// The next click is not part of a double click.
+	a.mouse.time = time.Time{}
+}
+
+func TestFirstScreen(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.want("feat/rate-limit  compared with  main", "● uncommitted shown", "4 files",
+		"2 Commits", "Uncommitted, 2 files", "Use limiter in the server",
+		"internal/server/middleware.go  +15 −4  ● 2 lines uncommitted", retryLine+"   uncommitted")
+	if a.cursor != 0 || a.top != 0 {
+		t.Errorf("cursor %d, top %d", a.cursor, a.top)
+	}
+}
+
+func TestToggleUncommitted(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.keys("u")
+	a.want("○ uncommitted hidden", "3 files")
+	a.wantNot(retryLine, "limits.md")
+	a.click("○ uncommitted hidden")
+	a.want("● uncommitted shown", retryLine)
+}
+
+func TestCommitScopes(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.keys("2", "j")
+	a.want("uncommitted   2 files", retryLine)
+	a.wantNot("per_minute")
+	a.keys("j", "j")
+	a.want("Read limits from config", "Mira Lindqvist", "per_minute", "1 in commit")
+	a.wantNot("withRateLimit")
+	a.keys("esc")
+	a.want("withRateLimit", "per_minute")
+}
+
+func TestCommentRoundTrip(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.goTo("Retry-After")
+	a.comment("Round up.")
+	a.want("Comment  line 15", "Round up.", "y copies 1 comment", "1 open")
+	a.goTo("X-API-Key")
+	a.keys("v", "j", "j")
+	a.comment("Trim the key.")
+	a.want("Comment  lines 25–27")
+	a.goTo("return r.RemoteAddr")
+	a.keys("f")
+	a.want("⚑ Flag  line 28, no comment", "y copies 3 comments")
+
+	// A new start of the program shows the same review.
+	a.start(144, 60)
+	a.want("Round up.", "Trim the key.", "3 open")
+
+	// The agent changes one line and removes another block.
+	text := strings.Replace(middlewareWork, retryLine, "retryAfter(w, wait)", 1)
+	a.write("internal/server/middleware.go", text)
+	a.send(tea.FocusMsg{})
+	a.want("! Outdated comment  the code changed", "was 15  "+retryLine, "retryAfter(w, wait)")
+
+	a.showNote(a.store.Data.Comments[0].ID)
+	a.keys("r")
+	a.want("✓ Resolved", "2 open, 1 resolved", "y copies 2 comments")
+	a.keys("H")
+	a.wantNot("✓ Resolved")
+	d := a.markdown()
+	if d.Count != 2 || strings.Contains(d.Text, "Round up.") || !strings.Contains(d.Text, "### Lines 25–27\n\n```go\nif k :=") {
+		t.Errorf("bad Markdown:\n%s", d.Text)
+	}
+}
+
+func TestEditAndDelete(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.goTo("Retry-After")
+	a.comment("First text")
+	a.keys("e")
+	a.send(tea.PasteMsg{Content: " and more"})
+	a.want("Edit comment")
+	a.keys("esc")
+	a.want("Press esc again to discard")
+	a.keys("esc")
+	a.want("First text")
+	a.wantNot("and more")
+	a.keys("x")
+	a.want("Delete this comment?")
+	a.keys("esc")
+	a.want("First text")
+	a.keys("x", "y")
+	a.wantNot("First text")
+	if len(a.store.Data.Comments) != 0 {
+		t.Error("the comment is still in the store")
+	}
+}
+
+func TestFlagToggleAndText(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.goTo("Retry-After")
+	a.keys("f", "f")
+	if n := len(a.store.Data.Comments); n != 0 {
+		t.Fatalf("got %d comments, the second f must remove the flag", n)
+	}
+	a.keys("f")
+	a.comment("Now with text")
+	if c := a.store.Data.Comments; len(c) != 1 || c[0].Body != "Now with text" {
+		t.Errorf("text for a flag must replace the flag: %+v", c)
+	}
+}
+
+func TestFileAndReviewComments(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.keys("C")
+	a.send(tea.PasteMsg{Content: "Explain this file"})
+	a.keys("ctrl+s", "R")
+	a.send(tea.PasteMsg{Content: "Good split"})
+	a.keys("ctrl+s")
+	a.want("Comment  whole file", "Comment  whole review", "Whole review", "Good split")
+	a.keys("R")
+	if !strings.Contains(a.screen(), "Edit comment") {
+		t.Error("R must edit the review comment that exists")
+	}
+	a.keys("esc", "p")
+	a.want("Review as Markdown", "# Review of `feat/rate-limit`", "Uncommitted changes are included.")
+	a.keys("esc")
+	a.wantNot("Review as Markdown")
+}
+
+func TestViewedFoldsUntilTheFileChanges(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.keys("space")
+	a.want("✓ viewed", "1 viewed", "2 changed lines folded")
+	if a.currentFile() != 1 {
+		t.Errorf("the cursor is on file %d, want the next file", a.currentFile())
+	}
+	a.keys("[", "enter")
+	a.want("per_minute")
+	a.write("config/default.yaml", "addr: \":9090\"\n")
+	a.send(tea.FocusMsg{})
+	a.wantNot("✓ viewed")
+}
+
+func TestCommentOnCommitGoesToWorkTree(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.keys("2", "j", "j", "4") // the newest commit
+	a.goTo("http.Error")
+	a.comment("Use JSON")
+	c := a.store.Data.Comments[0]
+	if c.Commit != "" || c.Start != 16 {
+		t.Errorf("the line is in the working tree at 16: %+v", c)
+	}
+	a.want("Use JSON")
+	a.keys("esc")
+	a.want("Use JSON", "Comment  line 16")
+}
+
+func TestCommentOnLineThatExistsOnlyInCommit(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.write("config/default.yaml", "addr: \":8080\"\nstore:\n  path: ./data\nlimits:\n  per_hour: 9\n")
+	a.send(tea.FocusMsg{})
+	a.keys("2", "G", "4")
+	a.goTo("per_minute")
+	a.comment("Too low")
+	c := a.store.Data.Comments[0]
+	if c.Commit == "" || c.Outdated {
+		t.Fatalf("the comment must stay on the commit: %+v", c)
+	}
+	a.send(tea.FocusMsg{})
+	a.want("Too low")
+	a.keys("esc")
+	if a.showNote(c.ID) {
+		t.Error("the comment is not part of the branch view")
+	}
+	a.keys("3", "enter")
+	if a.scope.commit != c.Commit {
+		t.Error("enter must open the commit of the comment")
+	}
+	a.want("Comment  line 5")
+	if d := a.markdown(); !strings.Contains(d.Text, "### Line 5 (in commit ") {
+		t.Errorf("bad Markdown:\n%s", d.Text)
+	}
+}
+
+func TestMouseDragSelectsLines(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.goTo("X-API-Key")
+	x, y := a.find(`if k := r.Header`)
+	a.send(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	a.send(tea.MouseMotionMsg{X: x, Y: y + 1, Button: tea.MouseLeft})
+	a.send(tea.MouseMotionMsg{X: x, Y: y + 2, Button: tea.MouseLeft})
+	a.send(tea.MouseReleaseMsg{X: x, Y: y + 2, Button: tea.MouseLeft})
+	a.click("c comment")
+	a.want("New comment  lines 25–27")
+}
+
+func TestMouseClicks(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.click("D throttle.go")
+	if a.focus != panelFiles || a.doc.files[a.currentFile()].Path != "internal/throttle/throttle.go" {
+		t.Error("a click on a file must select it")
+	}
+	a.click("Read limits from config")
+	if a.scope.commit == "" {
+		t.Error("a click on a commit must show it")
+	}
+	a.click("Every change on the branch")
+	x, y := a.find("path: ./data")
+	for range 2 {
+		a.send(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	}
+	a.want("New comment  line 3")
+}
+
+func TestTopPanel(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 40)
+	a.keys("L")
+	a.want("1 Files 4", "2 Commits 2", "3 Comments 0", "internal/throttle/throttle.go", "All commits")
+	a.click("2 Commits 2")
+	a.want("Every change on the branch")
+	a.keys("j", "j")
+	a.want("Use limiter in the server")
+}
+
+func TestSizes(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.goTo("Retry-After")
+	a.comment("Some long text that must break at the edge of a small window, and not run past it.")
+	a.keys("e")
+	for _, size := range [][2]int{{1, 1}, {20, 5}, {40, 10}, {60, 20}, {99, 24}, {300, 90}} {
+		a.send(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for _, k := range []string{"", "esc", "?", "esc", "p", "j", "esc", "L", "G", "g", "n", "b", "esc", "3", "2", "1", "4"} {
+			if k != "" {
+				a.keys(k)
+			}
+			for i, line := range strings.Split(a.screen(), "\n") {
+				if n := len([]rune(line)); n > size[0] {
+					t.Fatalf("size %v after %q: row %d has %d cells", size, k, i, n)
+				}
+			}
+		}
+	}
+}
+
+func TestSmallWindowKeepsEditorInView(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 100, 20)
+	a.goTo("Retry-After")
+	a.keys("c")
+	a.want("New comment  line 15", "ctrl+s save")
+}
+
+func TestControlCharactersAreVisible(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.write("docs/limits.md", "a\x1b[31mred\x07 \u202eabc\n")
+	a.send(tea.FocusMsg{})
+	a.want("a␛[31mred␇ �abc")
+	if strings.Contains(a.draw().String(), "\x1b[31m") {
+		t.Error("a code from the file reached the terminal")
+	}
+}
+
+func TestLongLinesWrap(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.write("docs/limits.md", strings.Repeat("x", 250)+"END\n")
+	a.send(tea.FocusMsg{})
+	a.want("xEND")
+	a.goTo("xEND")
+	a.keys("j")
+	if r := a.rows.rows[a.cursor]; r.kind != rowFile {
+		t.Errorf("a wrapped line must be one stop, the cursor is on %+v", r)
+	}
+}
+
+func TestSaveKeepsAnchorFromLoad(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.goTo("Retry-After")
+	a.comment("Round up.")
+	a.keys("e")
+	a.write("internal/server/middleware.go", "// first line\n"+middlewareWork)
+	a.send(tea.FocusMsg{})
+	a.want("Edit comment")
+	a.keys("ctrl+s")
+	if c := a.store.Data.Comments[0]; c.Start != 16 || c.Outdated {
+		t.Errorf("the comment must move with the code: %+v", c)
+	}
+}
+
+func TestBasePicker(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.git("branch", "older", "HEAD~1")
+	a.keys("b")
+	a.want("Compare with", "older")
+	a.keys("o", "l", "d", "enter")
+	a.want("compared with  older")
+	a.start(144, 60)
+	a.want("compared with  older")
+	a.git("branch", "-D", "older")
+	a.start(144, 60)
+	a.want("compared with  main", "The branch older is gone.")
+}
+
+func TestCommentSavedDuringReload(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.goTo("Retry-After")
+	load := a.refresh()
+	result := load()
+	a.comment("Saved during the load")
+	a.send(result)
+	a.want("Saved during the load", "1 open")
+}
+
+func TestReviewCommentIsOnlyInBranchView(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.keys("R")
+	a.send(tea.PasteMsg{Content: "First\nSecond"})
+	a.keys("ctrl+s")
+	a.want("Comment  whole review", "First Second")
+	a.keys("2", "G")
+	a.wantNot("Comment  whole review")
+	a.keys("R")
+	a.want("Edit comment  whole review")
+}
+
+func TestNewCommentHasID(t *testing.T) {
+	t.Parallel()
+	if a, b := review.NewID(), review.NewID(); a == b || len(a) != 12 {
+		t.Errorf("got %q and %q", a, b)
+	}
+}

@@ -1,0 +1,184 @@
+package ui
+
+import (
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+const (
+	doubleClick = 400 * time.Millisecond
+	wheelRows   = 3
+)
+
+// mouseState remembers the last click, for drags and double clicks.
+type mouseState struct {
+	// drag is true while the button is down on a line of the diff.
+	drag  bool
+	from  linePos
+	time  time.Time
+	x, y  int
+	count int
+}
+
+func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
+	at := msg.Mouse()
+	switch msg.(type) {
+	case tea.MouseWheelMsg:
+		dir := 0
+		switch at.Button {
+		case tea.MouseWheelUp:
+			dir = -1
+		case tea.MouseWheelDown:
+			dir = 1
+		}
+		m.wheel(at.X, at.Y, dir)
+	case tea.MouseClickMsg:
+		if at.Button == tea.MouseLeft {
+			return m.click(at.X, at.Y)
+		}
+	case tea.MouseMotionMsg:
+		if m.mouse.drag {
+			m.dragTo(at.Y)
+		}
+	case tea.MouseReleaseMsg:
+		m.mouse.drag = false
+	}
+	return nil
+}
+
+func (m *Model) wheel(x, y, dir int) {
+	switch m.mode {
+	case modeHelp:
+		m.helpTop = max(0, m.helpTop+dir)
+		return
+	case modePicker:
+		m.picker.cursor = max(0, min(m.picker.cursor+dir, len(m.picker.choices())-1))
+		return
+	}
+	if m.doc == nil || m.rows == nil {
+		return
+	}
+	l := m.layout()
+	switch {
+	case l.diff.contains(x, y) && m.mode == modePreview:
+		m.scrollPreview(dir * wheelRows)
+	case l.diff.contains(x, y):
+		m.scroll(dir * wheelRows)
+	case l.side.contains(x, y):
+		m.lists[m.panelAt(y)].top += dir
+	}
+}
+
+// panelAt returns the list at a row of the side area.
+func (m *Model) panelAt(y int) panel {
+	l := m.layout()
+	if l.top {
+		return m.sideTab
+	}
+	needs := []int{len(m.fileRows(true)), len(m.commitRows()), len(m.commentRows(true))}
+	end := l.side.y + 1
+	for i, h := range share(needs, max(l.side.h-6, 0)) {
+		end += h + 2
+		if y < end {
+			return panel(i)
+		}
+	}
+	return panelComments
+}
+
+func (m *Model) click(x, y int) tea.Cmd {
+	now := m.now()
+	if now.Sub(m.mouse.time) < doubleClick && m.mouse.x == x && m.mouse.y == y {
+		m.mouse.count++
+	} else {
+		m.mouse.count = 1
+	}
+	m.mouse.time, m.mouse.x, m.mouse.y, m.mouse.drag = now, x, y, false
+	if m.mode == modeEdit {
+		// A click must not close the editor. Only its own hints react.
+		for i := len(m.hits) - 1; i >= 0; i-- {
+			if h := m.hits[i]; h.area.contains(x, y) && m.rowKindAt(y) == rowEditor && m.layout().diff.contains(x, y) {
+				return h.action()
+			}
+		}
+		return nil
+	}
+	// The last area is on top.
+	for i := len(m.hits) - 1; i >= 0; i-- {
+		if m.hits[i].area.contains(x, y) {
+			return m.hits[i].action()
+		}
+	}
+	if m.mode != modeNormal || m.doc == nil || !m.layout().diff.contains(x, y) {
+		return nil
+	}
+	return m.clickDiff(y)
+}
+
+func (m *Model) rowKindAt(y int) rowKind {
+	if i := m.rowIndex(y); i >= 0 && i < len(m.rows.rows) {
+		return m.rows.rows[i].kind
+	}
+	return rowGap
+}
+
+func (m *Model) clickDiff(y int) tea.Cmd {
+	m.focus = panelDiff
+	i := m.rowIndex(y)
+	if i < 0 || i >= len(m.rows.rows) {
+		return nil
+	}
+	r := m.rows.rows[i]
+	if y == m.layout().diff.y && r.file >= 0 && r.file < len(m.rows.fileRow) && i > m.rows.fileRow[r.file] {
+		// This row shows the file header, not the line below it.
+		m.showFile(r.file)
+		return nil
+	}
+	i = m.itemStart(i)
+	r = m.rows.rows[i]
+	if !r.stop() {
+		return nil
+	}
+	m.selection = nil
+	m.cursor = i
+	m.syncFile()
+	if r.kind == rowNote {
+		m.syncNote(r.note)
+	}
+	if m.mouse.count == 2 {
+		return m.diffKey("enter")
+	}
+	if r.kind == rowLine {
+		m.mouse.drag, m.mouse.from = true, linePos{r.file, r.hunk, r.line}
+	}
+	return nil
+}
+
+// dragTo extends the selection to the line at y. Above or below the diff, the
+// diff scrolls.
+func (m *Model) dragTo(y int) {
+	area := m.layout().diff
+	if y <= area.y {
+		m.top--
+	} else if y >= area.y+area.h {
+		m.top++
+	}
+	m.clampTop()
+	y = max(area.y+1, min(y, area.y+area.h-1))
+	i := m.rowIndex(y)
+	if i < 0 || i >= len(m.rows.rows) {
+		return
+	}
+	i = m.itemStart(i)
+	r := m.rows.rows[i]
+	if r.kind != rowLine || r.file != m.mouse.from.file || r.hunk != m.mouse.from.hunk {
+		return
+	}
+	if m.selection == nil && r.line == m.mouse.from.line {
+		return
+	}
+	from := m.mouse.from
+	m.selection = &from
+	m.cursor = i
+}

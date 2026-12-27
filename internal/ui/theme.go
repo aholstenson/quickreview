@@ -1,0 +1,92 @@
+package ui
+
+import (
+	"image/color"
+
+	"github.com/aholstenson/quickreview/internal/diff"
+	"github.com/aholstenson/quickreview/internal/highlight"
+)
+
+// theme gives each color one meaning: blue is the focus, pink is a comment of
+// the user, and amber is work that is not committed.
+type theme struct {
+	bg, panel, bar             rgb
+	focus, cursor              rgb
+	text, soft, faint          rgb
+	blue, pink, amber          rgb
+	green, red                 rgb
+	added, removed             rgb
+	addedCursor, removedCursor rgb
+	keyword, str, fn, number   rgb
+}
+
+var darkTheme = theme{
+	bg: 0x17171c, panel: 0x1f1f26, bar: 0x2a2a34,
+	focus: 0x2d3d5e, cursor: 0x2b2e39,
+	text: 0xdedee6, soft: 0xb0b0be, faint: 0x9292a2,
+	blue: 0x8ab0ff, pink: 0xf09ac6, amber: 0xe3ae5c,
+	green: 0x7fcf9a, red: 0xf0908c,
+	added: 0x1b3026, removed: 0x3b2327,
+	addedCursor: 0x28455a, removedCursor: 0x4a3150,
+	keyword: 0xc0a8f0, str: 0x93cfc0, fn: 0xa9c7f5, number: 0xe0b890,
+}
+
+var lightTheme = theme{
+	bg: 0xfbfbfc, panel: 0xf0f0f4, bar: 0xe4e4eb,
+	focus: 0xc9d9fa, cursor: 0xdfe1ea,
+	text: 0x22222a, soft: 0x4a4a55, faint: 0x5f5f6c,
+	blue: 0x2353b8, pink: 0xa01f61, amber: 0x7d4e00,
+	green: 0x17613a, red: 0xa02a27,
+	added: 0xdcf2e3, removed: 0xfae0de,
+	addedCursor: 0xbfe0ea, removedCursor: 0xe6cfe4,
+	keyword: 0x6a3fb8, str: 0x13604f, fn: 0x24528f, number: 0x7f4710,
+}
+
+func (t *theme) class(c highlight.Class) rgb {
+	switch c {
+	case highlight.Keyword:
+		return t.keyword
+	case highlight.String:
+		return t.str
+	case highlight.Number:
+		return t.number
+	case highlight.Function:
+		return t.fn
+	case highlight.Comment:
+		return t.faint
+	case highlight.Punctuation:
+		return t.soft
+	}
+	return t.text
+}
+
+// line returns the background of a diff line.
+func (t *theme) line(kind diff.Kind, selected bool) rgb {
+	switch {
+	case kind == diff.Added && selected:
+		return t.addedCursor
+	case kind == diff.Added:
+		return t.added
+	case kind == diff.Removed && selected:
+		return t.removedCursor
+	case kind == diff.Removed:
+		return t.removed
+	case selected:
+		return t.focus
+	}
+	return t.bg
+}
+
+func (t *theme) status(s diff.Status) rgb {
+	switch s {
+	case diff.StatusAdded, diff.StatusCopied:
+		return t.green
+	case diff.StatusDeleted:
+		return t.red
+	}
+	return t.soft
+}
+
+func (c rgb) color() color.Color {
+	return color.RGBA{uint8(c >> 16), uint8(c >> 8), uint8(c), 0xff}
+}
