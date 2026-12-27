@@ -1,0 +1,126 @@
+package review
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+)
+
+// Data is the saved review of one branch.
+type Data struct {
+	Version  int       `json:"version"`
+	Branch   string    `json:"branch"`
+	Base     string    `json:"base,omitempty"`
+	Comments []Comment `json:"comments"`
+	// Viewed has the fingerprints of the file changes that the user marked as
+	// viewed.
+	Viewed []string `json:"viewed,omitempty"`
+}
+
+const dataVersion = 1
+
+// Store saves the review of one branch in the git folder.
+type Store struct {
+	path string
+	Data Data
+}
+
+// OpenStore reads the review of a branch. gitDir is the git folder that all
+// worktrees share.
+func OpenStore(gitDir, branch string, detached bool) (*Store, error) {
+	kind := "branch"
+	if detached {
+		kind = "commit"
+	}
+	s := &Store{path: filepath.Join(gitDir, "quickreview", kind+"-"+url.PathEscape(branch)+".json")}
+	s.Data.Branch = branch
+	return s, s.read()
+}
+
+func (s *Store) read() error {
+	raw, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var d Data
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return fmt.Errorf("cannot read the saved review %s: %w", s.path, err)
+	}
+	if d.Version > dataVersion {
+		return fmt.Errorf("a newer version of quickreview wrote %s", s.path)
+	}
+	d.Branch = s.Data.Branch
+	s.Data = d
+	return nil
+}
+
+// Update reads the file again, applies the change and saves the result. This
+// keeps the comments of a second quickreview on the same branch.
+func (s *Store) Update(change func(*Data)) error {
+	if err := s.read(); err != nil {
+		return err
+	}
+	change(&s.Data)
+	slices.SortStableFunc(s.Data.Comments, func(a, b Comment) int { return Less(&a, &b) })
+	s.Data.Version = dataVersion
+	raw, err := json.MarshalIndent(&s.Data, "", "  ")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(append(raw, '\n'))
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), s.path)
+}
+
+// Get returns the comment with an ID, or nil.
+func (d *Data) Get(id string) *Comment {
+	for i := range d.Comments {
+		if d.Comments[i].ID == id {
+			return &d.Comments[i]
+		}
+	}
+	return nil
+}
+
+// Put adds a comment, or replaces the comment with the same ID.
+func (d *Data) Put(c Comment) {
+	if old := d.Get(c.ID); old != nil {
+		*old = c
+		return
+	}
+	d.Comments = append(d.Comments, c)
+}
+
+// Delete removes the comment with an ID.
+func (d *Data) Delete(id string) {
+	d.Comments = slices.DeleteFunc(d.Comments, func(c Comment) bool { return c.ID == id })
+}
+
+// Open returns the number of comments that are not resolved.
+func (d *Data) Open() int {
+	n := 0
+	for i := range d.Comments {
+		if !d.Comments[i].Resolved {
+			n++
+		}
+	}
+	return n
+}
