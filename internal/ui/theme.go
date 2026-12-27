@@ -11,8 +11,9 @@ import (
 // the user, amber is work that is not committed, and teal is text that the user
 // looks for.
 type theme struct {
-	bg, panel, bar, keycap     rgb
-	focus, cursor              rgb
+	bg, panel, bar             rgb
+	heading, keycap            rgb
+	active, focus, cursor      rgb
 	text, soft, faint          rgb
 	blue, pink, amber          rgb
 	teal, match                rgb
@@ -23,8 +24,9 @@ type theme struct {
 }
 
 var darkTheme = theme{
-	bg: 0x17171c, panel: 0x1f1f26, bar: 0x2a2a34, keycap: 0x3f3f4e,
-	focus: 0x2d3d5e, cursor: 0x2b2e39,
+	bg: 0x17171c, panel: 0x1f1f26, bar: 0x2a2a34,
+	heading: 0x363643, keycap: 0x505064,
+	active: 0x3c5488, focus: 0x2d3d5e, cursor: 0x272832,
 	text: 0xdedee6, soft: 0xb0b0be, faint: 0x9292a2,
 	blue: 0x8ab0ff, pink: 0xf09ac6, amber: 0xe3ae5c,
 	teal: 0x7fd3d8, match: 0x1d5f68,
@@ -35,8 +37,9 @@ var darkTheme = theme{
 }
 
 var lightTheme = theme{
-	bg: 0xfbfbfc, panel: 0xf0f0f4, bar: 0xe4e4eb, keycap: 0xcdcdd9,
-	focus: 0xc9d9fa, cursor: 0xdfe1ea,
+	bg: 0xfbfbfc, panel: 0xf0f0f4, bar: 0xe4e4eb,
+	heading: 0xd6d6e1, keycap: 0xbcbccd,
+	active: 0xb0c8f8, focus: 0xc9d9fa, cursor: 0xe7e8f0,
 	text: 0x22222a, soft: 0x4a4a55, faint: 0x5f5f6c,
 	blue: 0x2353b8, pink: 0xa01f61, amber: 0x7d4e00,
 	teal: 0x0b616b, match: 0x9fdce2,

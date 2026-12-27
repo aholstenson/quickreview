@@ -1009,6 +1009,29 @@ func TestListsStayInPlace(t *testing.T) {
 	}
 }
 
+func TestSections(t *testing.T) {
+	t.Parallel()
+	for _, height := range []int{12, 24, 60} {
+		a := newApp(t, 144, height)
+		for p, y := range a.headings() {
+			a.keys(fmt.Sprint(p + 1))
+			c := a.draw()
+			if got := a.panelAt(y); got != panel(p) {
+				t.Errorf("height %d: row %d is in panel %d, want %d", height, y, got, p)
+			}
+			if bg := c.at(0, y).bg; bg != a.theme.active {
+				t.Errorf("height %d: the heading of panel %d has the background %06x", height, p, bg)
+			}
+			if p > 0 && c.at(0, y-1).bg != a.theme.bg {
+				t.Errorf("height %d: there is no gap above panel %d", height, p)
+			}
+		}
+		if y := a.headings()[0]; y != a.layout().diff.y {
+			t.Errorf("the first heading is on row %d, and the diff starts on row %d", y, a.layout().diff.y)
+		}
+	}
+}
+
 func TestManyCommitsAndFiles(t *testing.T) {
 	t.Parallel()
 	a := newApp(t, 144, 48)

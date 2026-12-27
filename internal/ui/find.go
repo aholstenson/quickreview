@@ -426,7 +426,11 @@ func (m *Model) drawFind(c *canvas, area rect, p panel) {
 		count = short
 	}
 	if count != "" {
-		end = c.right(end, area.y, count, t.soft, false) - 1
+		color := t.soft
+		if m.focus == p {
+			color = t.text
+		}
+		end = c.right(end, area.y, count, color, false) - 1
 	}
 	x := c.put(area.x, area.y, end, "/", t.teal, true)
 	room := end - x - 1

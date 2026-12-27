@@ -28,8 +28,8 @@ const reservedComments = 6
 // then stay in place when the user goes through the commits or writes a filter.
 func (m *Model) listHeights(area rect) []int {
 	needs := []int{m.branchFileRows, m.commitHeight(), max(len(m.commentRows(true, nil)), reservedComments)}
-	// Each list has a heading, and an empty row above it.
-	return share(needs, max(area.h-2*len(needs), 0))
+	// Each list has a heading, and there is a gap between the lists.
+	return share(needs, max(area.h-2*len(needs)+1, 0))
 }
 
 func (m *Model) commitHeight() int {
@@ -59,9 +59,12 @@ func (m *Model) drawColumn(c *canvas, area rect) {
 	c.fill(area, m.theme.panel)
 	lists := [][]sideRow{m.listRows(panelFiles, true), m.listRows(panelCommits, true), m.listRows(panelComments, true)}
 	heights := m.listHeights(area)
-	y := area.y + 1
+	y := area.y
 	for i, rows := range lists {
 		p := panel(i)
+		if i > 0 {
+			c.fill(rect{area.x, y - 1, area.w, 1}, m.theme.bg)
+		}
 		m.drawHeading(c, rect{area.x, y, area.w, 1}, p)
 		m.drawList(c, rect{area.x, y + 1, area.w, heights[i]}, p, rows, 1)
 		y += heights[i] + 2
@@ -95,16 +98,17 @@ func (m *Model) panelTitle(p panel) (title, detail string) {
 func (m *Model) drawHeading(c *canvas, area rect, p panel) {
 	t := m.theme
 	title, detail := m.panelTitle(p)
-	color := t.text
+	bg, soft := t.heading, t.soft
 	if m.focus == p {
-		color = t.blue
+		bg, soft = t.active, t.text
 	}
-	x := c.put(area.x+2, area.y, area.x+area.w, title, color, true)
+	c.fill(area, bg)
+	x := c.put(area.x+2, area.y, area.x+area.w, title, t.text, true)
 	end := area.x + area.w - 2
 	if m.finding(p) || m.filtered(p) {
 		m.drawFind(c, rect{x + 2, area.y, end - keycapRoom - x - 2, 1}, p)
 	} else if x+2+len(detail) <= end-keycapRoom {
-		c.right(end-keycapRoom, area.y, detail, t.soft, false)
+		c.right(end-keycapRoom, area.y, detail, soft, false)
 	}
 	m.onClick(area, func() tea.Cmd { m.setFocus(p); return nil })
 	m.drawKeycap(c, end-keycapWidth, area.y, p)
@@ -401,7 +405,9 @@ func (m *Model) commentRows(tree bool, visible []int) []sideRow {
 func (m *Model) drawTopPanel(c *canvas, area rect) {
 	t := m.theme
 	c.fill(area, t.panel)
-	x, y := area.x+2, area.y+1
+	x, y := area.x+2, area.y
+	c.fill(rect{area.x, y, area.w, 1}, t.heading)
+	c.fill(rect{area.x, area.y + area.h - 1, area.w, 1}, t.bg)
 	counts := []int{len(m.doc.files), len(m.snap.Commits), m.store.Data.Open()}
 	titles, long := make([]string, len(counts)), make([]string, len(counts))
 	width, gap := 0, 4
@@ -424,10 +430,13 @@ func (m *Model) drawTopPanel(c *canvas, area rect) {
 		}
 		color := t.soft
 		if p == m.sideTab {
+			// The tab of the list on the screen has the background of the list.
 			color = t.text
+			bg := t.panel
 			if m.focus == p {
-				color = t.blue
+				bg = t.active
 			}
+			c.fill(rect{x - 2, y, len(titles[p]) + keycapRoom + 4, 1}, bg)
 		}
 		start := x
 		x = c.put(x, y, area.w, titles[p], color, p == m.sideTab) + 1
@@ -448,7 +457,7 @@ func (m *Model) drawTopPanel(c *canvas, area rect) {
 		status = truncate(status, room)
 		c.put(area.w-2-ansi.StringWidth(status), y, area.w-2, status, color, false)
 	}
-	list := rect{area.x, y + 1, area.w, area.h - 3}
+	list := rect{area.x, y + 1, area.w, area.h - 2}
 	switch m.sideTab {
 	case panelCommits, panelComments:
 		m.drawList(c, list, m.sideTab, m.listRows(m.sideTab, false), 1)

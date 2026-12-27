@@ -85,7 +85,7 @@ func (m *Model) onClick(area rect, action func() tea.Cmd) {
 
 func (m *Model) drawTitle(c *canvas) {
 	t := m.theme
-	c.fill(rect{0, 0, c.w, 1}, t.bar)
+	c.fill(rect{0, 0, c.w, 1}, t.bg)
 	right := c.w - 2
 	switch {
 	case len(m.snap.Work) == 0:

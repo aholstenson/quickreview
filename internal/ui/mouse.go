@@ -80,7 +80,7 @@ func (m *Model) panelAt(y int) panel {
 	if l.top {
 		return m.sideTab
 	}
-	end := l.side.y + 1
+	end := l.side.y
 	for i, h := range m.listHeights(l.side) {
 		end += h + 2
 		if y < end {
