@@ -220,15 +220,20 @@ func (m *Model) startSelection() {
 func (m *Model) listKey(key string) tea.Cmd {
 	n := m.listLen(m.focus)
 	l := &m.lists[m.focus]
+	page := max(1, m.listStates[m.focus].visible-1)
 	switch key {
 	case "j", "down":
 		return m.selectItem(m.focus, l.cursor+1)
 	case "k", "up":
 		return m.selectItem(m.focus, l.cursor-1)
-	case "ctrl+d", "pgdown":
-		return m.selectItem(m.focus, min(l.cursor+10, n-1))
-	case "ctrl+u", "pgup":
-		return m.selectItem(m.focus, max(l.cursor-10, 0))
+	case "ctrl+d":
+		return m.selectItem(m.focus, min(l.cursor+(page+1)/2, n-1))
+	case "ctrl+u":
+		return m.selectItem(m.focus, max(l.cursor-(page+1)/2, 0))
+	case "pgdown", "ctrl+f":
+		return m.selectItem(m.focus, min(l.cursor+page, n-1))
+	case "pgup", "ctrl+b":
+		return m.selectItem(m.focus, max(l.cursor-page, 0))
 	case "g", "home":
 		return m.selectItem(m.focus, 0)
 	case "G", "end":
@@ -398,7 +403,7 @@ func (m *Model) anchor(c review.Comment) review.Comment {
 		return c
 	}
 	moved := review.Reanchor([]review.Comment{c}, source(m.ctx, m.repo, m.snap))[0]
-	commit := m.shownCommit()
+	commit := m.doc.at
 	if !moved.Outdated || commit == "" {
 		return moved
 	}

@@ -183,6 +183,8 @@ func (m *Model) drawPreview(c *canvas, area rect) {
 			at = c.put(at, area.y+2+y, end, s.Text, color, l.bold)
 		}
 	}
+	content := rect{area.x, area.y + 2, area.w, area.h - 2}
+	m.drawScrollbar(c, content, len(m.preview.lines), content.h, m.preview.top, func(top int) { m.preview.top = top })
 }
 
 // Help

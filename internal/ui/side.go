@@ -7,29 +7,55 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/aholstenson/quickreview/internal/diff"
 )
 
-// sideRow is one row of a list. item is -1 for a heading in the list.
+// sideRow is one row of a list. item is -1 for a row that cannot be selected.
 type sideRow struct {
 	item int
 	draw func(c *canvas, area rect, selected bool)
+	// heading is true for the name of a folder or a file above its items.
+	heading bool
+}
+
+// reservedComments is the height that the comments get before there are any,
+// so that the first comments do not move the other lists.
+const reservedComments = 6
+
+// listHeights divides the column between the lists. The files get the height
+// for all files of the branch, also when the diff shows one commit. The lists
+// then stay in place when the user goes through the commits.
+func (m *Model) listHeights(area rect) []int {
+	needs := []int{m.branchFileRows, len(m.commitRows()), max(len(m.commentRows(true)), reservedComments)}
+	// Each list has a heading, and an empty row above it.
+	return share(needs, max(area.h-2*len(needs), 0))
+}
+
+// treeHeight returns the number of rows for the files with their folders.
+func treeHeight(files []diff.File) int {
+	n, last := len(files), "."
+	for i := range files {
+		if dir := path.Dir(files[i].Path); dir != last {
+			last = dir
+			if dir != "." {
+				n++
+			}
+		}
+	}
+	return max(n, 1)
 }
 
 // drawColumn draws the three lists in a column.
 func (m *Model) drawColumn(c *canvas, area rect) {
 	c.fill(area, m.theme.panel)
 	lists := [][]sideRow{m.fileRows(true), m.commitRows(), m.commentRows(true)}
-	needs := make([]int, len(lists))
-	for i, l := range lists {
-		needs[i] = len(l)
-	}
-	// Each list has a heading, and an empty row above it.
-	heights := share(needs, max(area.h-2*len(lists), 0))
+	heights := m.listHeights(area)
 	y := area.y + 1
 	for i, rows := range lists {
 		p := panel(i)
 		m.drawHeading(c, rect{area.x, y, area.w, 1}, p)
-		m.drawList(c, rect{area.x, y + 1, area.w, heights[i]}, p, rows)
+		m.drawList(c, rect{area.x, y + 1, area.w, heights[i]}, p, rows, 1)
 		y += heights[i] + 2
 	}
 }
@@ -43,7 +69,7 @@ func (m *Model) panelTitle(p panel) (title, detail string) {
 				viewed++
 			}
 		}
-		if m.scope.commit != "" {
+		if m.doc.commit != nil {
 			return "Files", fmt.Sprintf("%d in commit", len(m.doc.files))
 		}
 		return "Files", fmt.Sprintf("%d of %d viewed", viewed, len(m.doc.files))
@@ -74,33 +100,67 @@ func (m *Model) drawHeading(c *canvas, area rect, p panel) {
 }
 
 // drawList draws the part of a list that fits, and keeps the selected item in
-// view after it changes.
-func (m *Model) drawList(c *canvas, area rect, p panel, rows []sideRow) {
+// view after it changes. With more than one column, the list continues at the
+// top of the next column.
+func (m *Model) drawList(c *canvas, area rect, p panel, rows []sideRow, columns int) {
 	if area.h <= 0 {
 		return
 	}
 	l := &m.lists[p]
-	if key := (listState{l.cursor, area.h, len(rows)}); m.listStates[p] != key {
+	visible := area.h * columns
+	if key := (listState{l.cursor, visible, len(rows)}); m.listStates[p] != key {
 		m.listStates[p] = key
-		for i, r := range rows {
-			if r.item != l.cursor {
-				continue
+		l.top = followItem(rows, l.cursor, l.top, visible)
+	}
+	l.top = max(0, min(l.top, len(rows)-visible))
+	pinned := pinnedHeading(rows, l.top, visible)
+	width := area.w / columns
+	for i := 0; i < visible && l.top+i < len(rows); i++ {
+		r := rows[l.top+i]
+		if i == 0 && pinned != nil {
+			r = *pinned
+		}
+		m.drawSideRow(c, rect{area.x + i/area.h*width, area.y + i%area.h, width, 1}, p, r)
+	}
+	m.drawScrollbar(c, area, len(rows), visible, l.top, func(top int) { l.top = top })
+}
+
+// followItem returns the scroll position that shows an item with some rows
+// around it.
+func followItem(rows []sideRow, item, top, visible int) int {
+	first, last := -1, -1
+	for i, r := range rows {
+		if r.item == item {
+			if first < 0 {
+				first = i
 			}
-			first := i
-			// Show the heading together with the first item below it.
-			if i > 0 && rows[i-1].item < 0 {
-				first--
-			}
-			l.top = min(l.top, first)
-			l.top = max(l.top, i-area.h+1)
+			last = i
 		}
 	}
-	l.top = max(0, min(l.top, len(rows)-area.h))
-	for y := 0; y < area.h && l.top+y < len(rows); y++ {
-		r := rows[l.top+y]
-		line := rect{area.x, area.y + y, area.w, 1}
-		m.drawSideRow(c, line, p, r)
+	if first < 0 {
+		return top
 	}
+	margin := min(2, (visible-1)/3)
+	top = max(top, last+margin-visible+1)
+	// Show the heading together with the first item below it.
+	if visible > 1 && first > 0 && rows[first-1].heading {
+		first--
+	}
+	return min(top, first-margin)
+}
+
+// pinnedHeading returns the heading of the first row on the screen when the
+// heading itself is above the screen.
+func pinnedHeading(rows []sideRow, top, visible int) *sideRow {
+	if visible < 4 || top <= 0 || top >= len(rows) || rows[top].heading {
+		return nil
+	}
+	for i := top - 1; i >= 0; i-- {
+		if rows[i].heading {
+			return &rows[i]
+		}
+	}
+	return nil
 }
 
 func (m *Model) drawSideRow(c *canvas, line rect, p panel, r sideRow) {
@@ -132,13 +192,13 @@ func (m *Model) clickItem(p panel, i int) tea.Cmd {
 }
 
 func (m *Model) heading(text string) sideRow {
-	return sideRow{-1, func(c *canvas, a rect, _ bool) {
+	return sideRow{item: -1, heading: true, draw: func(c *canvas, a rect, _ bool) {
 		c.put(a.x+2, a.y, a.x+a.w-1, truncateLeft(text, a.w-3), m.theme.faint, false)
 	}}
 }
 
 func (m *Model) message(text string) []sideRow {
-	return []sideRow{{-1, func(c *canvas, a rect, _ bool) {
+	return []sideRow{{item: -1, draw: func(c *canvas, a rect, _ bool) {
 		c.put(a.x+2, a.y, a.x+a.w-1, truncate(text, a.w-3), m.theme.faint, false)
 	}}}
 }
@@ -161,7 +221,7 @@ func (m *Model) fileRows(tree bool) []sideRow {
 			}
 			name = clean(path.Base(f.Path))
 		}
-		rows = append(rows, sideRow{i, func(c *canvas, a rect, selected bool) { m.drawFileRow(c, a, i, f, name, selected) }})
+		rows = append(rows, sideRow{item: i, draw: func(c *canvas, a rect, selected bool) { m.drawFileRow(c, a, i, f, name, selected) }})
 	}
 	return rows
 }
@@ -188,7 +248,7 @@ func (m *Model) drawFileRow(c *canvas, a rect, i int, f *docFile, name string, s
 	}
 	left = min(left, end-8)
 	nameEnd := left - 1
-	if f.Uncommitted && !m.hideUncommitted && m.scope.commit == "" {
+	if f.Uncommitted {
 		c.put(left-2, a.y, c.w, "●", t.amber, false)
 		nameEnd = left - 3
 	}
@@ -201,7 +261,7 @@ func (m *Model) drawFileRow(c *canvas, a rect, i int, f *docFile, name string, s
 func (m *Model) commitRows() []sideRow {
 	t := m.theme
 	row := func(item int, mark, text string, color, markColor rgb) sideRow {
-		return sideRow{item, func(c *canvas, a rect, selected bool) {
+		return sideRow{item: item, draw: func(c *canvas, a rect, selected bool) {
 			x := c.put(a.x+2, a.y, a.x+a.w-1, mark, markColor, false)
 			x = max(x+1, a.x+10)
 			c.put(x, a.y, a.x+a.w-1, truncate(text, a.x+a.w-1-x), color, selected)
@@ -259,16 +319,16 @@ func (m *Model) commentRows(tree bool) []sideRow {
 		}
 		if tree && k.OnReview() {
 			rows = append(rows,
-				sideRow{i, func(c *canvas, a rect, _ bool) {
+				sideRow{item: i, draw: func(c *canvas, a rect, _ bool) {
 					c.put(a.x+2, a.y, c.w, mark, color, false)
 					c.put(a.x+4, a.y, a.x+a.w-1, where, t.soft, false)
 				}},
-				sideRow{i, func(c *canvas, a rect, _ bool) {
+				sideRow{item: i, draw: func(c *canvas, a rect, _ bool) {
 					c.put(a.x+4, a.y, a.x+a.w-1, truncate(body, a.w-6), textColor, false)
 				}})
 			continue
 		}
-		rows = append(rows, sideRow{i, func(c *canvas, a rect, _ bool) {
+		rows = append(rows, sideRow{item: i, draw: func(c *canvas, a rect, _ bool) {
 			c.put(a.x+2, a.y, c.w, mark, color, false)
 			column := a.x + 11
 			if !tree {
@@ -319,38 +379,16 @@ func (m *Model) drawTopPanel(c *canvas, area rect) {
 	list := rect{area.x, y + 1, area.w, area.h - 3}
 	switch m.sideTab {
 	case panelCommits:
-		m.drawList(c, list, m.sideTab, m.commitRows())
+		m.drawList(c, list, m.sideTab, m.commitRows(), 1)
 	case panelComments:
-		m.drawList(c, list, m.sideTab, m.commentRows(false))
+		m.drawList(c, list, m.sideTab, m.commentRows(false), 1)
 	default:
-		m.drawFileGrid(c, list)
-	}
-}
-
-// drawFileGrid draws the files in columns, from top to bottom.
-func (m *Model) drawFileGrid(c *canvas, area rect) {
-	rows := m.fileRows(false)
-	if area.h <= 0 {
-		return
-	}
-	columns := max(1, min(area.w/60, (len(rows)+area.h-1)/area.h, 3))
-	perColumn := max(area.h, (len(rows)+columns-1)/columns)
-	l := &m.lists[panelFiles]
-	if key := (listState{l.cursor, area.h, len(rows)}); m.listStates[panelFiles] != key {
-		m.listStates[panelFiles] = key
-		at := l.cursor % perColumn
-		l.top = max(min(l.top, at), at-area.h+1)
-	}
-	l.top = max(0, min(l.top, perColumn-area.h))
-	width := area.w / columns
-	for i, r := range rows {
-		y := i%perColumn - l.top
-		if y >= 0 && y < area.h {
-			m.drawSideRow(c, rect{area.x + i/perColumn*width, area.y + y, width, 1}, panelFiles, r)
-		}
+		rows := m.fileRows(false)
+		columns := max(1, min(list.w/60, (len(rows)+list.h-1)/max(list.h, 1), 3))
+		m.drawList(c, list, panelFiles, rows, columns)
 	}
 }
 
 // listState is the state of a list when it was drawn. The list scrolls to its
 // cursor only when this changes, so that the mouse wheel can move it away.
-type listState struct{ cursor, height, rows int }
+type listState struct{ cursor, visible, rows int }

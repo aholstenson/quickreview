@@ -14,11 +14,13 @@ const (
 // mouseState remembers the last click, for drags and double clicks.
 type mouseState struct {
 	// drag is true while the button is down on a line of the diff.
-	drag  bool
-	from  linePos
-	time  time.Time
-	x, y  int
-	count int
+	drag bool
+	from linePos
+	// scroll moves the content while the button is down on a scrollbar.
+	scroll func(y int)
+	time   time.Time
+	x, y   int
+	count  int
 }
 
 func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
@@ -38,11 +40,13 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			return m.click(at.X, at.Y)
 		}
 	case tea.MouseMotionMsg:
-		if m.mouse.drag {
+		if m.mouse.scroll != nil {
+			m.mouse.scroll(at.Y)
+		} else if m.mouse.drag {
 			m.dragTo(at.Y)
 		}
 	case tea.MouseReleaseMsg:
-		m.mouse.drag = false
+		m.mouse.drag, m.mouse.scroll = false, nil
 	}
 	return nil
 }
@@ -66,7 +70,7 @@ func (m *Model) wheel(x, y, dir int) {
 	case l.diff.contains(x, y):
 		m.scroll(dir * wheelRows)
 	case l.side.contains(x, y):
-		m.lists[m.panelAt(y)].top += dir
+		m.lists[m.panelAt(y)].top += dir * wheelRows
 	}
 }
 
@@ -76,9 +80,8 @@ func (m *Model) panelAt(y int) panel {
 	if l.top {
 		return m.sideTab
 	}
-	needs := []int{len(m.fileRows(true)), len(m.commitRows()), len(m.commentRows(true))}
 	end := l.side.y + 1
-	for i, h := range share(needs, max(l.side.h-6, 0)) {
+	for i, h := range m.listHeights(l.side) {
 		end += h + 2
 		if y < end {
 			return panel(i)
@@ -95,6 +98,7 @@ func (m *Model) click(x, y int) tea.Cmd {
 		m.mouse.count = 1
 	}
 	m.mouse.time, m.mouse.x, m.mouse.y, m.mouse.drag = now, x, y, false
+	m.mouse.scroll = nil
 	if m.mode == modeEdit {
 		// A click must not close the editor. Only its own hints react.
 		for i := len(m.hits) - 1; i >= 0; i-- {

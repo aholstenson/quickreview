@@ -404,7 +404,7 @@ func (m *Model) noteAtCursor() *review.Comment {
 	l := f.Hunks[r.hunk].Lines[r.line]
 	for i := range m.store.Data.Comments {
 		c := &m.store.Data.Comments[i]
-		if c.Resolved || c.Path != f.Path || !c.OnLines() || c.Commit != "" && c.Commit != m.shownCommit() {
+		if c.Resolved || c.Path != f.Path || !c.OnLines() || c.Commit != "" && c.Commit != m.doc.at {
 			continue
 		}
 		start, end, exact := c.Place(f.File)

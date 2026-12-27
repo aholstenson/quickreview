@@ -29,7 +29,11 @@ type Repo struct {
 	CommonDir string
 	gitDir    string
 	emptyTree string
+	// slots limits the number of git commands that run at the same time.
+	slots chan struct{}
 }
+
+const maxCommands = 8
 
 // Commit is one commit on the branch.
 type Commit struct {
@@ -61,7 +65,7 @@ type Snapshot struct {
 
 // Open finds the repository that contains dir.
 func Open(ctx context.Context, dir string) (*Repo, error) {
-	r := &Repo{Root: dir}
+	r := &Repo{Root: dir, slots: make(chan struct{}, maxCommands)}
 	out, err := r.run(ctx, nil, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir")
 	if err != nil {
 		return nil, err
@@ -86,6 +90,12 @@ type command struct {
 }
 
 func (r *Repo) run(ctx context.Context, c *command, args ...string) (string, error) {
+	select {
+	case r.slots <- struct{}{}:
+		defer func() { <-r.slots }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 	cmd := exec.CommandContext(ctx, "git", append([]string{
 		"-c", "core.quotePath=false",
 		"-c", "diff.suppressBlankEmpty=false",

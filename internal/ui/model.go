@@ -80,9 +80,16 @@ type Model struct {
 	scope           scope
 	doc             *document
 	commitDocs      map[string]*document
-	folded          map[string]bool
-	rows            *rowSet
-	rowWidth        int
+	// commitLoading is the commit that git reads now. Only one load runs at a
+	// time, because the user can go through many commits quickly.
+	commitLoading string
+	// viewed has the fingerprints from the store.
+	viewed map[string]bool
+	// branchFileRows is the height of the file list for the whole branch.
+	branchFileRows int
+	folded         map[string]bool
+	rows           *rowSet
+	rowWidth       int
 
 	mode       mode
 	focus      panel
@@ -269,14 +276,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case loadedMsg:
 		return m.loaded(msg)
 	case commitMsg:
-		if msg.err != nil {
-			return m.fail(msg.err)
-		}
-		m.commitDocs[msg.hash] = msg.doc
-		if m.scope.commit == msg.hash {
-			m.showScope()
-		}
-		return nil
+		return m.commitLoaded(msg)
 	case highlightMsg:
 		msg.file.setHighlight(msg.oldLines, msg.newLines)
 		return nil
@@ -340,6 +340,7 @@ func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 		m.commitDocs = map[string]*document{}
 	}
 	m.snap, m.store = msg.snap, msg.store
+	m.branchFileRows = treeHeight(m.snap.All)
 	// The user can save a comment while the load runs. The store in the message
 	// does not have that comment.
 	err := m.store.Reload()
@@ -398,30 +399,62 @@ func (m *Model) showScope() tea.Cmd {
 		doc := m.commitDocs[m.scope.commit]
 		if doc == nil {
 			i := slices.IndexFunc(s.Commits, func(c git.Commit) bool { return c.Hash == m.scope.commit })
-			if i < 0 {
+			if i < 0 || m.commitLoading != "" {
+				// The end of the current load starts the next load.
 				return nil
 			}
 			return m.loadCommit(s.Commits[i])
 		}
 		m.setDocument(doc)
 	case m.scope.work:
-		m.setDocument(newDocument(s.Work, s.Head, git.WorkTree, nil))
+		d := newDocument(s.Work, s.Head, git.WorkTree, nil)
+		d.at = s.Head
+		m.setDocument(d)
 	case m.hideUncommitted:
-		m.setDocument(newDocument(s.Committed, s.MergeBase, s.Head, nil))
+		d := newDocument(s.Committed, s.MergeBase, s.Head, nil)
+		d.at = s.Head
+		m.setDocument(d)
 	default:
-		m.setDocument(newDocument(s.All, s.MergeBase, git.WorkTree, nil))
+		d := newDocument(s.All, s.MergeBase, git.WorkTree, nil)
+		d.whole = true
+		m.setDocument(d)
 	}
 	return nil
 }
 
+// maxCommitDocs is the number of commits that stay in memory.
+const maxCommitDocs = 100
+
+func (m *Model) commitLoaded(msg commitMsg) tea.Cmd {
+	m.commitLoading = ""
+	if msg.err != nil {
+		if m.scope.commit == msg.hash {
+			m.scope = scope{}
+		}
+		return tea.Batch(m.fail(msg.err), m.showScope())
+	}
+	if len(m.commitDocs) >= maxCommitDocs {
+		clear(m.commitDocs)
+	}
+	m.commitDocs[msg.hash] = msg.doc
+	if m.scope.commit == "" || m.doc.at == m.scope.commit && m.doc.commit != nil {
+		// The user went to different changes while git was busy.
+		return nil
+	}
+	return m.showScope()
+}
+
 func (m *Model) loadCommit(c git.Commit) tea.Cmd {
+	m.commitLoading = c.Hash
 	ctx, repo := m.ctx, m.repo
 	return func() tea.Msg {
 		files, err := repo.CommitDiff(ctx, c.Hash)
 		if err != nil {
 			return commitMsg{hash: c.Hash, err: err}
 		}
-		return commitMsg{hash: c.Hash, doc: newDocument(files, repo.Parent(ctx, c.Hash), c.Hash, &c)}
+		d := newDocument(files, repo.Parent(ctx, c.Hash), c.Hash, &c)
+		d.at = c.Hash
+		return commitMsg{hash: c.Hash, doc: d}
 	}
 }
 
@@ -455,18 +488,6 @@ func (m *Model) setDocument(d *document) {
 	}
 }
 
-// shownCommit returns the commit that the document shows a version of, or an
-// empty string when it shows the working tree and the base.
-func (m *Model) shownCommit() string {
-	switch {
-	case m.scope.commit != "":
-		return m.scope.commit
-	case m.scope.work || m.hideUncommitted:
-		return m.snap.Head
-	}
-	return ""
-}
-
 func sameShape(a, b *diff.File) bool {
 	return slices.EqualFunc(a.Hunks, b.Hunks, func(a, b diff.Hunk) bool { return len(a.Lines) == len(b.Lines) })
 }
@@ -487,6 +508,10 @@ func (m *Model) rebuild() {
 }
 
 func (m *Model) build() {
+	m.viewed = make(map[string]bool, len(m.store.Data.Viewed))
+	for _, f := range m.store.Data.Viewed {
+		m.viewed[f] = true
+	}
 	m.rowWidth = m.layout().diff.w
 	if m.draft != nil {
 		m.sizeEditor()
@@ -497,8 +522,8 @@ func (m *Model) build() {
 		draft:        m.draft,
 		editorRows:   m.editorRows(),
 		hideResolved: m.hideResolved,
-		scopeCommit:  m.shownCommit(),
-		wholeBranch:  m.scope == scope{} && !m.hideUncommitted,
+		scopeCommit:  m.doc.at,
+		wholeBranch:  m.doc.whole,
 		folded:       m.isFolded,
 	})
 }
@@ -511,7 +536,7 @@ func (m *Model) isFolded(f *docFile) bool {
 }
 
 func (m *Model) isViewed(f *docFile) bool {
-	return slices.Contains(m.store.Data.Viewed, f.fingerprint)
+	return m.viewed[f.fingerprint]
 }
 
 // askHighlight starts the coloring of the files that are on the screen or near

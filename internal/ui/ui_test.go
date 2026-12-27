@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -617,6 +618,181 @@ func TestReviewCommentIsOnlyInBranchView(t *testing.T) {
 	a.wantNot("Comment  whole review")
 	a.keys("R")
 	a.want("Edit comment  whole review")
+}
+
+// manyChanges adds commits that each add one file. It returns the number of
+// commits on the branch.
+func (a *app) manyChanges(n int) int {
+	a.t.Helper()
+	var b strings.Builder
+	for i := range n {
+		from := ""
+		if i == 0 {
+			from = "from refs/heads/feat/rate-limit^0\n"
+		}
+		msg, text := fmt.Sprintf("Commit %d\n", i), fmt.Sprintf("package p%d\n", i)
+		fmt.Fprintf(&b, "commit refs/heads/many\ncommitter A <a@example.com> %d +0000\ndata %d\n%s%s", 1700000000+i, len(msg), msg, from)
+		fmt.Fprintf(&b, "M 100644 inline many/d%02d/f%03d.go\ndata %d\n%s\n", i/10, i, len(text), text)
+	}
+	cmd := exec.Command("git", "fast-import", "--quiet")
+	cmd.Dir, cmd.Stdin = a.dir, strings.NewReader(b.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		a.t.Fatalf("git fast-import: %v\n%s", err, out)
+	}
+	a.git("symbolic-ref", "HEAD", "refs/heads/many")
+	a.git("reset", "-q")
+	a.git("checkout", "-q", "--", "many")
+	return n + 2
+}
+
+// headings returns the rows of the three list headings.
+func (a *app) headings() [3]int {
+	a.t.Helper()
+	var out [3]int
+	for i, title := range []string{"1 Files", "2 Commits", "3 Comments"} {
+		_, out[i] = a.find(title)
+	}
+	return out
+}
+
+func TestListsStayInPlace(t *testing.T) {
+	t.Parallel()
+	for _, height := range []int{24, 60} {
+		a := newApp(t, 144, height)
+		want := a.headings()
+		a.keys("2")
+		for range 3 {
+			a.keys("j")
+			if got := a.headings(); got != want {
+				t.Errorf("height %d: the headings moved from %v to %v", height, want, got)
+			}
+		}
+		a.keys("g", "4", "u")
+		if got := a.headings(); got != want {
+			t.Errorf("height %d: u moved the headings from %v to %v", height, want, got)
+		}
+		a.keys("u")
+		a.goTo("X-API-Key")
+		a.keys("f")
+		if got := a.headings(); got != want {
+			t.Errorf("height %d: a flag moved the headings from %v to %v", height, want, got)
+		}
+	}
+}
+
+func TestManyCommitsAndFiles(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 48)
+	commits := a.manyChanges(120)
+	a.start(144, 48)
+	want := a.headings()
+	a.want(fmt.Sprintf("%d ahead", commits), "▐")
+
+	// The selected commit stays on the screen from the first to the last.
+	a.keys("2")
+	for i := range commits + 1 {
+		a.keys("j")
+		if i == 60 {
+			a.want("Commit 60", "f060.go")
+		}
+	}
+	a.want("Read limits from config", "per_minute")
+	if got := a.headings(); got != want {
+		t.Errorf("the headings moved from %v to %v", want, got)
+	}
+	if n := len(a.commitDocs); n > maxCommitDocs {
+		t.Errorf("%d commits are in memory", n)
+	}
+	a.keys("g")
+	a.want("Every change on the branch")
+
+	// The folder of the first file on the screen stays in view.
+	a.keys("1", "g")
+	for a.doc.files[a.currentFile()].Path != "many/d05/f057.go" {
+		a.keys("j")
+	}
+	a.lists[panelFiles].top += 4
+	a.draw()
+	_, y := a.find("1 Files")
+	first := strings.Split(a.screen(), "\n")[y+1]
+	if !strings.HasPrefix(first, "  many/d0") {
+		t.Errorf("the first row of the list is %q, want a folder", first)
+	}
+
+	// The end of the scrollbar shows the last file.
+	area := a.layout().diff
+	x := area.x + area.w - 1
+	a.send(tea.MouseClickMsg{X: x, Y: area.y, Button: tea.MouseLeft})
+	a.send(tea.MouseMotionMsg{X: x, Y: area.y + area.h + 5, Button: tea.MouseLeft})
+	a.send(tea.MouseReleaseMsg{X: x, Y: area.y + area.h + 5, Button: tea.MouseLeft})
+	if a.top != len(a.rows.rows)-area.h {
+		t.Errorf("top is %d of %d rows", a.top, len(a.rows.rows))
+	}
+	a.wantNot("X-API-Key")
+}
+
+func TestTopPanelColumnsContinue(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 48)
+	a.manyChanges(100)
+	a.start(144, 48)
+	a.keys("L", "1", "g")
+	for range 40 {
+		a.keys("j")
+	}
+	current := a.currentFile()
+	a.want(a.doc.files[current].Path, a.doc.files[current-1].Path, a.doc.files[current+1].Path)
+	top := a.lists[panelFiles].top
+	for i := top; i < top+2*a.layout().side.h-6; i++ {
+		a.want(a.doc.files[i].Path)
+	}
+}
+
+func TestFastMovesLoadOneCommitAtATime(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.manyChanges(20)
+	a.start(144, 60)
+	// The item before the first commit is the uncommitted work.
+	a.keys("2", "j")
+	shown := a.doc
+	first := a.press("j")
+	if first == nil {
+		t.Fatal("the first commit must load")
+	}
+	loads := 0
+	for range 10 {
+		if a.press("j") != nil {
+			loads++
+		}
+	}
+	if loads != 0 {
+		t.Errorf("%d more loads started", loads)
+	}
+	if a.doc != shown {
+		t.Error("the document must not change before the commit is ready")
+	}
+	a.run(first)
+	if a.doc.commit == nil || a.doc.commit.Hash != a.scope.commit {
+		t.Error("the last selected commit must be on the screen")
+	}
+}
+
+func TestScrollThumb(t *testing.T) {
+	t.Parallel()
+	for total := 11; total < 400; total += 7 {
+		last := -1
+		for top := 0; top <= total-10; top++ {
+			pos, size := scrollThumb(10, total, 10, top)
+			if pos < last || pos < 0 || pos+size > 10 {
+				t.Fatalf("total %d, top %d: position %d, size %d", total, top, pos, size)
+			}
+			last = pos
+		}
+		if _, size := scrollThumb(10, total, 10, 0); last+size != 10 {
+			t.Fatalf("total %d: the mark does not reach the end", total)
+		}
+	}
 }
 
 func TestNewCommentHasID(t *testing.T) {

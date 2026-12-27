@@ -24,6 +24,11 @@ type document struct {
 	oldRev, newRev string
 	commit         *git.Commit
 	files          []*docFile
+	// at is the commit that the document shows a version of. It is empty when
+	// the document shows the working tree and the base.
+	at string
+	// whole is true when the document has all changes of the branch.
+	whole bool
 }
 
 type docFile struct {

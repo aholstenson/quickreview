@@ -103,9 +103,9 @@ func (m *Model) drawTitle(c *canvas) {
 	m.button(rect{base, 0, x - base, 1}, "b")
 	x += 4
 	switch {
-	case m.scope.work:
+	case m.scope.work && m.doc.commit == nil:
 		x = c.put(x, 0, right, "uncommitted   ", t.amber, false)
-	case m.scope.commit != "" && m.doc.commit != nil:
+	case m.doc.commit != nil:
 		x = c.put(x, 0, right, "commit "+m.doc.commit.Short+"   ", t.blue, false)
 	}
 	added, removed, viewed := 0, 0, 0
@@ -188,6 +188,7 @@ func (m *Model) drawDiff(c *canvas, area rect) {
 			m.drawEditor(c, line, r)
 		}
 	}
+	m.drawScrollbar(c, area, len(m.rows.rows), area.h, m.top, func(top int) { m.scroll(top - m.top) })
 }
 
 func (m *Model) drawFileHeader(c *canvas, line rect, file int, current bool) {
@@ -211,7 +212,7 @@ func (m *Model) drawFileHeader(c *canvas, line rect, file int, current bool) {
 	tail := ansi.StringWidth(fmt.Sprintf("+%d −%d", f.added, f.removed)) + 4
 	x := c.put(line.x+2, line.y, start-1, truncateLeft(clean(f.Path), start-line.x-tail-4), t.text, true)
 	x = m.putStats(c, x+2, line.y, start-1, f.added, f.removed)
-	if f.Uncommitted && !m.hideUncommitted && m.scope.commit == "" {
+	if f.Uncommitted {
 		text := "● uncommitted"
 		if f.uncommitted > 0 && f.uncommitted < f.added+f.removed {
 			text = "● " + plural(f.uncommitted, "line") + " uncommitted"

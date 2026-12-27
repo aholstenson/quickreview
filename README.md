@@ -25,6 +25,8 @@ quickreview develop    # compare with a different branch, tag or commit
 
 Press `?` to see all keys. The mouse also works: click, drag to select lines, double-click to comment, and scroll.
 
+In a large branch, `pgdn` and `pgup` move one page, and `g` and `G` go to the start and the end. These keys work in the diff and in the lists. A scrollbar shows when the content does not fit. You can drag it.
+
 ## What the diff contains
 
 The diff starts at the commit where your branch left the base branch, and ends at the files on your disk.
