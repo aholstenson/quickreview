@@ -20,7 +20,10 @@ type theme struct {
 	green, red                 rgb
 	added, removed             rgb
 	addedCursor, removedCursor rgb
-	keyword, str, fn, number   rgb
+	// The words are the changed parts of a line.
+	addedWord, removedWord             rgb
+	addedWordCursor, removedWordCursor rgb
+	keyword, str, fn, number           rgb
 }
 
 var darkTheme = theme{
@@ -33,6 +36,8 @@ var darkTheme = theme{
 	green: 0x7fcf9a, red: 0xf0908c,
 	added: 0x1b3026, removed: 0x3b2327,
 	addedCursor: 0x28455a, removedCursor: 0x4a3150,
+	addedWord: 0x25533a, removedWord: 0x6b3038,
+	addedWordCursor: 0x2a6063, removedWordCursor: 0x78405f,
 	keyword: 0xc0a8f0, str: 0x93cfc0, fn: 0xa9c7f5, number: 0xe0b890,
 }
 
@@ -46,6 +51,8 @@ var lightTheme = theme{
 	green: 0x17613a, red: 0xa02a27,
 	added: 0xdcf2e3, removed: 0xfae0de,
 	addedCursor: 0xbfe0ea, removedCursor: 0xe6cfe4,
+	addedWord: 0xa9e0ba, removedWord: 0xf5b9b5,
+	addedWordCursor: 0x8fd0c4, removedWordCursor: 0xeaaabf,
 	keyword: 0x6a3fb8, str: 0x13604f, fn: 0x24528f, number: 0x7f4710,
 }
 
@@ -82,6 +89,19 @@ func (t *theme) line(kind diff.Kind, selected bool) rgb {
 		return t.focus
 	}
 	return t.bg
+}
+
+// word returns the background of a changed part of a diff line.
+func (t *theme) word(kind diff.Kind, selected bool) rgb {
+	switch {
+	case kind == diff.Added && selected:
+		return t.addedWordCursor
+	case kind == diff.Added:
+		return t.addedWord
+	case selected:
+		return t.removedWordCursor
+	}
+	return t.removedWord
 }
 
 func (t *theme) status(s diff.Status) rgb {

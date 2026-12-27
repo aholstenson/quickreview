@@ -333,6 +333,7 @@ func (m *Model) drawLine(c *canvas, line rect, r *row, selected bool) {
 		text := f.shown(pos.hunk, pos.line, min(last, first+maxLineBytes*line.w))
 		x = c.put(x, line.y, end, text[min(first, len(text)):min(last, len(text))], t.text, false)
 	}
+	m.markWords(c, rect{line.x + gutter, line.y, x - line.x - gutter, 1}, r, selected)
 	if find := m.find.text[panelDiff]; find != "" {
 		here := m.mode != modeEdit && m.cursorPos() == pos
 		text := f.shown(pos.hunk, pos.line, min(last, first+maxLineBytes*line.w)+len(find)*utf8.UTFMax)

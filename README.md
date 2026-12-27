@@ -149,6 +149,7 @@ At `internal/server/middleware.go` around lines 25-27: Trim the key.
 The diff starts at the commit where your branch left the base branch and ends at the files on disk.
 
 - **Uncommitted changes**: Shown in amber with a bar beside each line, a label on each block, and a dot in the file list. This includes untracked files. Press `u` to hide them.
+- **Changed words**: Have a stronger color when a line is a new version of a removed line.
 - **Single commit**: Select a commit in the Commits panel to view only that commit. Press `esc` to return to all changes.
 - **Since your last review**: Press `S`, or select this row in the Commits panel, to view only what changed after you pressed `y` or `Y`.
 - **Base branch**: The default is the default branch of `origin`, then `main`, `master`, or `trunk`. Press `b` to choose a different branch, or to type a tag or commit. `quickreview` remembers your choice for each branch.

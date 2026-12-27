@@ -59,6 +59,9 @@ type docFile struct {
 	// spans has the colored parts by hunk and line. A line is nil until its
 	// colors are ready.
 	spans [][][]highlight.Span
+	// words has the changed parts of the lines, by the first line of each block
+	// that was on the screen.
+	words map[blockStart][][]diff.Span
 }
 
 func newDocument(files []diff.File, oldRev, newRev string, commit *git.Commit) *document {
