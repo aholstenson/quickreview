@@ -54,6 +54,32 @@ func (m *Model) resizePanel(dir int) {
 	m.rebuild()
 }
 
+// columnParts divides the rows of the column. The files get half of the rows,
+// and the commits and the comments get a quarter each.
+func columnParts(total int) []int {
+	quarter := (total + 1) / 4
+	return []int{total - 2*quarter, quarter, quarter}
+}
+
+// borrow changes the parts so that a list that is too long gets the rows that
+// the other lists do not need. The sum of the parts stays the same.
+func borrow(needs, parts []int) []int {
+	short, spare := make([]int, len(needs)), make([]int, len(needs))
+	missing, free := 0, 0
+	for i, n := range needs {
+		short[i], spare[i] = max(n-parts[i], 0), max(parts[i]-n, 0)
+		missing += short[i]
+		free += spare[i]
+	}
+	moved := min(missing, free)
+	get, give := share(short, moved), share(spare, moved)
+	out := make([]int, len(needs))
+	for i := range needs {
+		out[i] = parts[i] + get[i] - give[i]
+	}
+	return out
+}
+
 // share divides rows between lists. A list that needs less than its part gives
 // the remainder to the other lists.
 func share(needs []int, total int) []int {

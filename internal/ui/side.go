@@ -20,8 +20,8 @@ type sideRow struct {
 	heading bool
 }
 
-// reservedComments is the height that the comments get before there are any,
-// so that the first comments do not move the other lists.
+// reservedComments is the height that the other lists do not take from the
+// comments, so that the first comments do not move the other lists.
 const reservedComments = 6
 
 // listHeights divides the column between the lists. The files get the height
@@ -30,7 +30,7 @@ const reservedComments = 6
 func (m *Model) listHeights(area rect) []int {
 	needs := []int{m.branchFileRows, m.commitHeight(), max(len(m.commentRows(true, nil)), reservedComments)}
 	// Each list has a heading, and there is a gap between the lists.
-	return share(needs, max(area.h-2*len(needs)+1, 0))
+	return borrow(needs, columnParts(max(area.h-2*len(needs)+1, 0)))
 }
 
 func (m *Model) commitHeight() int {
