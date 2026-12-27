@@ -38,10 +38,11 @@ func OpenStore(gitDir, branch string, detached bool) (*Store, error) {
 	}
 	s := &Store{path: filepath.Join(gitDir, "quickreview", kind+"-"+url.PathEscape(branch)+".json")}
 	s.Data.Branch = branch
-	return s, s.read()
+	return s, s.Reload()
 }
 
-func (s *Store) read() error {
+// Reload reads the saved review again.
+func (s *Store) Reload() error {
 	raw, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -64,7 +65,7 @@ func (s *Store) read() error {
 // Update reads the file again, applies the change and saves the result. This
 // keeps the comments of a second quickreview on the same branch.
 func (s *Store) Update(change func(*Data)) error {
-	if err := s.read(); err != nil {
+	if err := s.Reload(); err != nil {
 		return err
 	}
 	change(&s.Data)

@@ -86,26 +86,37 @@ func heading(c *Comment, o Options) string {
 
 // codeBlock writes the code as a diff when it contains removed lines.
 func codeBlock(c *Comment, o Options) string {
-	isDiff := slices.ContainsFunc(c.Excerpt, func(l ExcerptLine) bool { return l.Kind == string(diff.Removed) })
-	lines := make([]string, len(c.Excerpt))
-	for i, l := range c.Excerpt {
-		lines[i] = trimCR(l.Text)
-	}
 	lang := "diff"
-	if isDiff {
-		for i, l := range c.Excerpt {
-			lines[i] = l.Kind + lines[i]
-		}
-	} else {
-		lines = dedent(lines)
+	if !c.hasRemoved() {
 		lang = ""
 		if o.Language != nil {
 			lang = o.Language(c.Path)
 		}
 	}
-	text := strings.Join(lines, "\n")
+	text := strings.Join(c.ExcerptText(), "\n")
 	fence := strings.Repeat("`", max(3, longestRun(text)+1))
 	return fmt.Sprintf("%s%s\n%s\n%s", fence, lang, text, fence)
+}
+
+func (c *Comment) hasRemoved() bool {
+	return slices.ContainsFunc(c.Excerpt, func(l ExcerptLine) bool { return l.Kind == string(diff.Removed) })
+}
+
+// ExcerptText returns the code of the comment. When it contains removed lines,
+// each line starts with its diff sign. In all other cases the common indent is
+// removed.
+func (c *Comment) ExcerptText() []string {
+	lines := make([]string, len(c.Excerpt))
+	for i, l := range c.Excerpt {
+		lines[i] = trimCR(l.Text)
+	}
+	if !c.hasRemoved() {
+		return dedent(lines)
+	}
+	for i, l := range c.Excerpt {
+		lines[i] = l.Kind + lines[i]
+	}
+	return lines
 }
 
 // dedent removes the indent that all lines have.

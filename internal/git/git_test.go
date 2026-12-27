@@ -11,6 +11,13 @@ import (
 	"github.com/aholstenson/quickreview/internal/diff"
 )
 
+func TestMain(m *testing.M) {
+	// The git settings of the user must not change the results.
+	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	os.Exit(m.Run())
+}
+
 type fixture struct {
 	t   *testing.T
 	dir string
@@ -18,8 +25,6 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	f := &fixture{t, t.TempDir()}
 	f.git("init", "-q", "-b", "main")
 	f.git("config", "user.name", "Test")
@@ -68,6 +73,7 @@ func (f *fixture) load(base string) *Snapshot {
 }
 
 func TestLoadMarksUncommittedLines(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.write("a.txt", "one\ntwo\nthree\nfour\nfive\n")
 	f.commit("Start")
@@ -108,6 +114,7 @@ func TestLoadMarksUncommittedLines(t *testing.T) {
 }
 
 func TestLoadUsesMergeBase(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.write("a.txt", "a\n")
 	f.commit("Start")
@@ -125,6 +132,7 @@ func TestLoadUsesMergeBase(t *testing.T) {
 }
 
 func TestLoadIgnoresDiffSettings(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.write("a.txt", "a\n")
 	f.commit("Start")
@@ -139,6 +147,7 @@ func TestLoadIgnoresDiffSettings(t *testing.T) {
 }
 
 func TestLoadWithoutCommits(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.write("a.txt", "a\n")
 	s := f.load("")
@@ -148,6 +157,7 @@ func TestLoadWithoutCommits(t *testing.T) {
 }
 
 func TestLoadErrors(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.write("a.txt", "a\n")
 	f.commit("Start")
@@ -165,6 +175,7 @@ func TestLoadErrors(t *testing.T) {
 }
 
 func TestCommitDiffOfFirstCommit(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.write("a.txt", "a\n")
 	f.commit("Start")
@@ -179,6 +190,7 @@ func TestCommitDiffOfFirstCommit(t *testing.T) {
 }
 
 func TestDefaultBaseOnMainUsesRemote(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.write("a.txt", "a\n")
 	f.commit("Start")
