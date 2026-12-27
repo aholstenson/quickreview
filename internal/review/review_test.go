@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aholstenson/quickreview/internal/diff"
 )
@@ -252,5 +253,36 @@ func TestStoreDoesNotReplaceDamagedFile(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(path); string(raw) != "{" {
 		t.Error("the file changed")
+	}
+}
+
+func TestRecent(t *testing.T) {
+	dir := t.TempDir()
+	save := func(branch, base string, at time.Time) {
+		t.Helper()
+		s, err := OpenStore(dir, branch, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Update(func(d *Data) { d.Base = base }); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(s.path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, late := time.Unix(1000, 0), time.Unix(2000, 0)
+	save("feat/a", "develop", late)
+	save("feat/b", "develop", old)
+	save("feat/c", "", late)
+	if err := os.WriteFile(filepath.Join(dir, "quickreview", "branch-damaged.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	branches, bases := Recent(dir)
+	if len(branches) != 3 || !branches["feat/a"].Equal(late) || !branches["feat/b"].Equal(old) {
+		t.Errorf("got the branches %v", branches)
+	}
+	if len(bases) != 1 || !bases["develop"].Equal(late) {
+		t.Errorf("got the bases %v", bases)
 	}
 }

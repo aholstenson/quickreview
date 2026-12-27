@@ -154,7 +154,7 @@ The diff starts at the commit where your branch left the base branch and ends at
 - **Changed words**: Have a stronger color when a line is a new version of a removed line.
 - **Single commit**: Select a commit in the Commits panel to view only that commit. Press `esc` to return to all changes.
 - **Since your last review**: Press `S`, or select this row in the Commits panel, to view only what changed after you pressed `y` or `Y`.
-- **Base branch**: The default is the default branch of `origin`, then `main`, `master`, or `trunk`. Press `b` to choose a different branch, or to type a tag or commit. `quickreview` remembers your choice for each branch.
+- **Base branch**: The default is the default branch of `origin`, then `main`, `master`, or `trunk`. Press `b` to choose a different branch, or to type a tag or commit. `quickreview` remembers your choice for each branch. The list starts with the default branch, then shows the branches that you compared with before, the branches in a worktree, and the other branches by last use.
 
 ## Show more context
 

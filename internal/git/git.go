@@ -207,62 +207,48 @@ func (r *Repo) refs(ctx context.Context) (refs, error) {
 	return all, nil
 }
 
+// mainBranch returns the name of the main branch, without the remote. It is
+// empty when there is none.
+func (all *refs) mainBranch() string {
+	for _, name := range []string{all.origin, "main", "master", "trunk"} {
+		if name != "" && (all.names["refs/remotes/origin/"+name] || all.names["refs/heads/"+name]) {
+			return name
+		}
+	}
+	return ""
+}
+
 // defaultBase finds the main branch. When the local and the remote branch both
 // exist, it returns the one that is nearest to HEAD.
 func (r *Repo) defaultBase(ctx context.Context, all refs, current string) (string, error) {
-	names := []string{"main", "master", "trunk"}
-	if all.origin != "" {
-		names = append([]string{all.origin}, names...)
+	name := all.mainBranch()
+	if name == "" {
+		return "", ErrNoBase
 	}
-	for _, name := range names {
-		var found []string
-		if all.names["refs/remotes/origin/"+name] {
-			found = append(found, "origin/"+name)
-		}
+	remote, local := all.names["refs/remotes/origin/"+name], all.names["refs/heads/"+name]
+	switch {
+	case !remote:
+		return name, nil
+	case !local || name == current:
 		// On the main branch, the remote branch shows the commits that are not
 		// pushed.
-		if all.names["refs/heads/"+name] && (name != current || len(found) == 0) {
-			found = append(found, name)
-		}
-		switch len(found) {
-		case 0:
-			continue
-		case 1:
-			return found[0], nil
-		}
-		counts := make([]int, len(found))
-		var wg sync.WaitGroup
-		for i, ref := range []string{"refs/remotes/origin/" + name, "refs/heads/" + name} {
-			wg.Go(func() {
-				out, err := r.run(ctx, nil, "rev-list", "--count", ref+"..HEAD")
-				if counts[i], _ = strconv.Atoi(strings.TrimSpace(out)); err != nil {
-					counts[i] = math.MaxInt
-				}
-			})
-		}
-		wg.Wait()
-		if counts[1] < counts[0] {
-			return found[1], nil
-		}
-		return found[0], nil
+		return "origin/" + name, nil
 	}
-	return "", ErrNoBase
-}
-
-// Branches returns the local and remote branches, the newest first.
-func (r *Repo) Branches(ctx context.Context) ([]string, error) {
-	out, err := r.run(ctx, nil, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%00%(symref)", "refs/heads", "refs/remotes")
-	if err != nil {
-		return nil, err
+	counts := make([]int, 2)
+	var wg sync.WaitGroup
+	for i, ref := range []string{"refs/remotes/origin/" + name, "refs/heads/" + name} {
+		wg.Go(func() {
+			out, err := r.run(ctx, nil, "rev-list", "--count", ref+"..HEAD")
+			if counts[i], _ = strconv.Atoi(strings.TrimSpace(out)); err != nil {
+				counts[i] = math.MaxInt
+			}
+		})
 	}
-	var names []string
-	for line := range strings.Lines(out) {
-		name, symref, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\x00")
-		if symref == "" {
-			names = append(names, name)
-		}
+	wg.Wait()
+	if counts[1] < counts[0] {
+		return name, nil
 	}
-	return names, nil
+	return "origin/" + name, nil
 }
 
 // Load reads the commits and the diffs of the current branch. An empty base

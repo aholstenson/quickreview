@@ -976,6 +976,26 @@ func TestBasePicker(t *testing.T) {
 	a.want("compared with  main", "The branch older is gone.")
 }
 
+func TestBasePickerOrder(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.git("branch", "earlier-base", "HEAD~1")
+	a.git("branch", "unused")
+	a.git("worktree", "add", "-q", "-b", "agent", filepath.Join(t.TempDir(), "agent-tree"))
+	a.keys("b")
+	a.typed("earlier")
+	a.keys("enter", "b")
+	a.want("compared with  earlier-base")
+	var names []string
+	for _, b := range a.picker.choices() {
+		names = append(names, b.Name)
+	}
+	if want := []string{"main", "earlier-base", "agent", "unused"}; !slices.Equal(names, want) {
+		t.Errorf("got the branches %v, want %v", names, want)
+	}
+	a.want("default · ", "selected · ", "worktree agent-tree · ")
+}
+
 func TestCommentSavedDuringReload(t *testing.T) {
 	t.Parallel()
 	a := newApp(t, 144, 60)

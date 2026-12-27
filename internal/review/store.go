@@ -58,6 +58,37 @@ func OpenStore(gitDir, branch string, detached bool) (*Store, error) {
 	return s, s.Reload()
 }
 
+// Recent returns the last time that the user worked on the review of each branch,
+// and the last time with each base that the user selected.
+func Recent(gitDir string) (branches, bases map[string]time.Time) {
+	branches, bases = map[string]time.Time{}, map[string]time.Time{}
+	dir := filepath.Join(gitDir, "quickreview")
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if !strings.HasPrefix(f.Name(), "branch-") {
+			continue
+		}
+		info, err := f.Info()
+		if err != nil {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, f.Name()))
+		if err != nil {
+			continue
+		}
+		var d struct{ Branch, Base string }
+		if json.Unmarshal(raw, &d) != nil {
+			// The times only sort the lists. OpenStore reports the error.
+			continue
+		}
+		branches[d.Branch] = info.ModTime()
+		if d.Base != "" && info.ModTime().After(bases[d.Base]) {
+			bases[d.Base] = info.ModTime()
+		}
+	}
+	return branches, bases
+}
+
 // Name returns a name that identifies the review. It is valid as a file name and
 // in the name of a git reference.
 func (s *Store) Name() string { return strings.TrimSuffix(filepath.Base(s.path), ".json") }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
 
+	"github.com/aholstenson/quickreview/internal/git"
 	"github.com/aholstenson/quickreview/internal/highlight"
 	"github.com/aholstenson/quickreview/internal/review"
 )
@@ -306,15 +308,17 @@ func (m *Model) drawHelp(c *canvas) {
 // Base branch picker
 
 type branchesMsg struct {
-	names []string
-	err   error
+	branches []git.Branch
+	err      error
 }
 
 func (m *Model) loadBranches() tea.Cmd {
 	ctx, repo := m.ctx, m.repo
 	return func() tea.Msg {
-		names, err := repo.Branches(ctx)
-		return branchesMsg{names, err}
+		branches, err := repo.Branches(ctx)
+		_, bases := review.Recent(repo.CommonDir)
+		git.SortForBase(branches, bases)
+		return branchesMsg{branches, err}
 	}
 }
 
@@ -336,22 +340,26 @@ func (m *Model) openPicker(msg branchesMsg) tea.Cmd {
 	s.Cursor.Color = m.theme.text.color()
 	s.Cursor.Blink = !m.steadyCursor
 	input.SetStyles(s)
-	names := slices.DeleteFunc(msg.names, func(n string) bool { return n == m.snap.Branch })
-	m.picker = pickerState{input: input, branches: names}
+	branches := slices.DeleteFunc(msg.branches, func(b git.Branch) bool { return b.Ref == "" || b.Name == m.snap.Branch })
+	m.picker = pickerState{input: input, branches: branches}
 	m.mode = modePicker
 	return m.picker.input.Focus()
 }
 
-// choices returns the branches that contain the text of the user.
-func (p *pickerState) choices() []string {
+// choices returns the branches that contain the text of the user. A branch with
+// exactly this name is first.
+func (p *pickerState) choices() []git.Branch {
 	want := strings.ToLower(strings.TrimSpace(p.input.Value()))
-	var out []string
+	var exact, out []git.Branch
 	for _, b := range p.branches {
-		if strings.Contains(strings.ToLower(b), want) {
+		name := strings.ToLower(b.Name)
+		if name == want {
+			exact = append(exact, b)
+		} else if strings.Contains(name, want) {
 			out = append(out, b)
 		}
 	}
-	return out
+	return append(exact, out...)
 }
 
 func (m *Model) pickerKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -368,7 +376,7 @@ func (m *Model) pickerKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "enter":
 		if m.picker.cursor < len(choices) {
-			return m.setBase(choices[m.picker.cursor])
+			return m.setBase(choices[m.picker.cursor].Name)
 		}
 		if name := strings.TrimSpace(m.picker.input.Value()); name != "" {
 			return m.setBase(name)
@@ -416,7 +424,7 @@ func (m *Model) baseLoaded(msg baseMsg) tea.Cmd {
 
 func (m *Model) drawPicker(c *canvas) {
 	t := m.theme
-	w, h := min(56, c.w-2), min(16, c.h-2)
+	w, h := min(84, c.w-2), min(16, c.h-2)
 	box := rect{(c.w - w) / 2, (c.h - h) / 2, w, h}
 	m.hits = nil
 	m.onClick(rect{0, 0, c.w, c.h}, func() tea.Cmd { m.mode = modeNormal; return nil })
@@ -440,8 +448,28 @@ func (m *Model) drawPicker(c *canvas) {
 		if i == m.picker.cursor {
 			c.fill(line, t.focus)
 		}
-		name := choices[i]
-		c.put(line.x+1, line.y, line.x+line.w-1, truncate(clean(name), line.w-2), t.text, i == m.picker.cursor)
-		m.onClick(line, func() tea.Cmd { return m.setBase(name) })
+		b := &choices[i]
+		facts := m.branchFacts(b)
+		// The name is more important than the facts.
+		if room := line.w - 4 - ansi.StringWidth(b.Name); room >= 12 {
+			c.right(line.x+line.w-1, line.y, truncate(facts, room), t.soft, false)
+		}
+		c.put(line.x+1, line.y, line.x+line.w-1, truncate(clean(b.Name), line.w-2), t.text, i == m.picker.cursor)
+		m.onClick(line, func() tea.Cmd { return m.setBase(b.Name) })
 	}
+}
+
+// branchFacts tells why a branch is at its place in the list.
+func (m *Model) branchFacts(b *git.Branch) string {
+	var facts []string
+	if b.Name == m.snap.Base {
+		facts = append(facts, "selected")
+	}
+	if b.Default {
+		facts = append(facts, "default")
+	}
+	if b.Worktree != "" {
+		facts = append(facts, "worktree "+clean(filepath.Base(b.Worktree)))
+	}
+	return strings.Join(append(facts, ago(b.Used, m.now())), " · ")
 }

@@ -853,6 +853,6 @@ func (m *Model) showToast(t toast, d time.Duration) tea.Cmd {
 
 type pickerState struct {
 	input    textinput.Model
-	branches []string
+	branches []git.Branch
 	cursor   int
 }
