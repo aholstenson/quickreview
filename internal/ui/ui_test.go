@@ -289,7 +289,7 @@ func TestFirstScreen(t *testing.T) {
 	t.Parallel()
 	a := newApp(t, 144, 60)
 	a.want("feat/rate-limit  compared with  main", "● uncommitted shown", "4 files",
-		"2 Commits", "Uncommitted, 2 files", "Use limiter in the server",
+		"0 of 4 viewed  1 ", "2 ahead  2", "0 open  3", "space: mark viewed  4", "Uncommitted, 2 files", "Use limiter in the server",
 		"internal/server/middleware.go  +15 −4  ● 2 lines uncommitted", retryLine+"   uncommitted")
 	if a.cursor != 0 || a.top != 0 {
 		t.Errorf("cursor %d, top %d", a.cursor, a.top)
@@ -506,11 +506,45 @@ func TestTopPanel(t *testing.T) {
 	t.Parallel()
 	a := newApp(t, 144, 40)
 	a.keys("L")
-	a.want("1 Files 4", "2 Commits 2", "3 Comments 0", "internal/throttle/throttle.go", "All commits")
-	a.click("2 Commits 2")
+	a.want("Files 4  1 ", "Commits 2  2 ", "Comments 0  3 ", "space: mark viewed  4", "internal/throttle/throttle.go", "All commits")
+	a.click("Commits 2  2 ")
 	a.want("Every change on the branch")
 	a.keys("j", "j")
 	a.want("Use limiter in the server")
+}
+
+func TestPanelKeys(t *testing.T) {
+	t.Parallel()
+	for _, width := range []int{40, 60, 100, 144} {
+		a := newApp(t, width, 40)
+		a.keys("R")
+		a.send(tea.PasteMsg{Content: strings.Repeat("Some long text. ", 20)})
+		a.keys("ctrl+s", "2", "G")
+		for _, top := range []int{0, 1, 2, 3, 6, 12} {
+			a.top = top
+			for p := panelFiles; p <= panelDiff; p++ {
+				a.keys(fmt.Sprint(p + 1))
+				c := a.draw()
+				blue := ""
+				for i := range c.cells {
+					if c.cells[i].bg == a.theme.blue {
+						blue += c.cells[i].text
+					}
+				}
+				if want := fmt.Sprintf(" %d ", p+1); a.focus != p || blue != want {
+					t.Errorf("width %d, top %d: the blue key is %q, want %q", width, top, blue, want)
+				}
+			}
+		}
+	}
+
+	a := newApp(t, 144, 40)
+	area := a.layout().diff
+	a.keys("1")
+	a.send(tea.MouseClickMsg{X: area.x + area.w - 4, Y: area.y, Button: tea.MouseLeft})
+	if a.focus != panelDiff || a.isViewed(a.doc.files[0]) {
+		t.Error("a click on the 4 must only select the diff")
+	}
 }
 
 func TestSizes(t *testing.T) {
@@ -649,7 +683,7 @@ func (a *app) manyChanges(n int) int {
 func (a *app) headings() [3]int {
 	a.t.Helper()
 	var out [3]int
-	for i, title := range []string{"1 Files", "2 Commits", "3 Comments"} {
+	for i, title := range []string{"  Files  ", "  Commits  ", "  Comments  "} {
 		_, out[i] = a.find(title)
 	}
 	return out
@@ -713,7 +747,7 @@ func TestManyCommitsAndFiles(t *testing.T) {
 	}
 	a.lists[panelFiles].top += 4
 	a.draw()
-	_, y := a.find("1 Files")
+	_, y := a.find("  Files  ")
 	first := strings.Split(a.screen(), "\n")[y+1]
 	if !strings.HasPrefix(first, "  many/d0") {
 		t.Errorf("the first row of the list is %q, want a folder", first)

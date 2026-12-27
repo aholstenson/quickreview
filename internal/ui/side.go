@@ -87,16 +87,17 @@ func (m *Model) panelTitle(p panel) (title, detail string) {
 func (m *Model) drawHeading(c *canvas, area rect, p panel) {
 	t := m.theme
 	title, detail := m.panelTitle(p)
-	number, color := t.faint, t.text
+	color := t.text
 	if m.focus == p {
-		number, color = t.blue, t.blue
+		color = t.blue
 	}
-	x := c.put(area.x+2, area.y, area.x+area.w, fmt.Sprintf("%d ", p+1), number, m.focus == p)
-	x = c.put(x, area.y, area.x+area.w, title, color, true)
-	if end := area.x + area.w - 2; x+2+len(detail) <= end {
-		c.right(end, area.y, detail, t.soft, false)
+	x := c.put(area.x+2, area.y, area.x+area.w, title, color, true)
+	end := area.x + area.w - 2
+	if x+2+len(detail) <= end-keycapRoom {
+		c.right(end-keycapRoom, area.y, detail, t.soft, false)
 	}
 	m.onClick(area, func() tea.Cmd { m.setFocus(p); return nil })
+	m.drawKeycap(c, end-keycapWidth, area.y, p)
 }
 
 // drawList draws the part of a list that fits, and keeps the selected item in
@@ -349,20 +350,31 @@ func (m *Model) drawTopPanel(c *canvas, area rect) {
 	c.fill(area, t.panel)
 	x, y := area.x+2, area.y+1
 	counts := []int{len(m.doc.files), len(m.snap.Commits), m.store.Data.Open()}
+	titles, long := make([]string, len(counts)), make([]string, len(counts))
+	width, gap := 0, 4
+	for i, n := range counts {
+		titles[i], _ = m.panelTitle(panel(i))
+		long[i] = fmt.Sprintf("%s %d", titles[i], n)
+		width += len(long[i]) + keycapRoom + gap
+	}
+	if x+width-gap > area.w-2 {
+		// All keys fit in a narrow window when the counts are not there.
+		gap = 2
+	} else {
+		titles = long
+	}
 	for p := panelFiles; p <= panelComments; p++ {
-		title, _ := m.panelTitle(p)
-		color, number := t.soft, t.faint
+		color := t.soft
 		if p == m.sideTab {
-			color, number = t.text, t.text
+			color = t.text
 			if m.focus == p {
-				color, number = t.blue, t.blue
+				color = t.blue
 			}
 		}
 		start := x
-		x = c.put(x, y, area.w, fmt.Sprintf("%d ", p+1), number, p == m.sideTab)
-		x = c.put(x, y, area.w, fmt.Sprintf("%s %d", title, counts[p]), color, p == m.sideTab)
+		x = c.put(x, y, area.w, titles[p], color, p == m.sideTab) + 1
 		m.onClick(rect{start, y, x - start, 1}, func() tea.Cmd { m.setFocus(p); return nil })
-		x += 5
+		x = m.drawKeycap(c, x, y, p) + gap
 	}
 	status := "All commits"
 	color := t.soft

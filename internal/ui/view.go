@@ -188,6 +188,8 @@ func (m *Model) drawDiff(c *canvas, area rect) {
 			m.drawEditor(c, line, r)
 		}
 	}
+	// The rows that can be at the top of the diff keep this place empty.
+	m.drawKeycap(c, area.x+area.w-2-keycapWidth, area.y, panelDiff)
 	m.drawScrollbar(c, area, len(m.rows.rows), area.h, m.top, func(top int) { m.scroll(top - m.top) })
 }
 
@@ -199,7 +201,7 @@ func (m *Model) drawFileHeader(c *canvas, line rect, file int, current bool) {
 		bg = t.focus
 	}
 	c.fill(line, bg)
-	end := line.x + line.w - 2
+	end := line.x + line.w - 2 - keycapRoom
 	label, color := "space: mark viewed", t.faint
 	if m.isViewed(f) {
 		label, color = "✓ viewed", t.green
@@ -282,6 +284,9 @@ func (m *Model) drawNote(c *canvas, line rect, r *row, current bool) {
 	}
 	area := rect{line.x + gutter - 2, line.y, line.w - gutter + 2, 1}
 	x, end := area.x+2, area.x+area.w-2
+	if r.file < 0 {
+		end -= keycapRoom
+	}
 	if r.sub > 0 {
 		c.fill(area, t.bar)
 		color := t.text

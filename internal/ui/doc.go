@@ -196,6 +196,10 @@ func buildRows(d *document, o rowOptions) *rowSet {
 	textWidth := max(o.width-gutter-1, 10)
 	add := func(r row) { rs.rows = append(rs.rows, r) }
 	addNotes := func(at linePos) {
+		width := textWidth - 2
+		if at.file < 0 {
+			width -= keycapRoom
+		}
 		for _, c := range notes[at] {
 			r := row{kind: rowNote, file: at.file, hunk: at.hunk, line: at.line, note: c.ID}
 			if o.draft != nil && c.ID == o.draft.ID {
@@ -206,7 +210,7 @@ func buildRows(d *document, o rowOptions) *rowSet {
 				}
 				continue
 			}
-			for i, l := range noteLines(c, min(textWidth-2, 100)) {
+			for i, l := range noteLines(c, min(width, 100)) {
 				r.sub, r.text, r.soft = i, l.text, l.soft
 				add(r)
 			}
@@ -215,13 +219,13 @@ func buildRows(d *document, o rowOptions) *rowSet {
 
 	if c := d.commit; c != nil {
 		add(row{kind: rowGap})
-		for _, l := range wrapText(c.Subject, o.width-4) {
+		for _, l := range wrapText(c.Subject, o.width-4-keycapRoom) {
 			add(row{kind: rowTitle, text: l})
 		}
 		add(row{kind: rowText, sub: 1})
 		if c.Body != "" {
 			add(row{kind: rowGap})
-			for _, l := range wrapText(c.Body, min(o.width-4, 100)) {
+			for _, l := range wrapText(c.Body, min(o.width-4-keycapRoom, 100)) {
 				add(row{kind: rowText, text: l})
 			}
 		}
