@@ -2,7 +2,7 @@
 
 `quickreview` shows the changes of your current Git branch in the terminal. You review the changes an agent made, write comments on specific lines, and copy the review as Markdown to give back to the agent.
 
-![The changed files, commits and comments on the left, and a diff with two comments on the right](docs/images/review.png)
+![The changed files, commits and comments on the left, and a diff with a comment on the right](docs/images/review.png)
 
 ## Install
 
@@ -161,6 +161,8 @@ The diff starts at the commit where your branch left the base branch and ends at
 
 Press `B`, or click the branch name in the title, to review a different branch. Type a part of the name of the branch or of its worktree folder, then press `enter`.
 
+![The dialog to switch the branch, with one branch in a worktree and two other branches](docs/images/switch-branch.png)
+
 - **Order**: Branches in a worktree are first, then the other local branches, then the remote branches. The branch that you, an agent, or a review used last is at the top of each group. The main branch is at the end of its group.
 - **Branch in a worktree**: `quickreview` reads the files in that worktree, with uncommitted changes. A worktree with a detached `HEAD` is also in the list, with its short commit hash as the name.
 - **Other branches**: `quickreview` shows only the commits, and the title shows `not checked out`. It does not check out the branch, so your files do not change. `o` cannot open files of this branch.
@@ -186,6 +188,8 @@ Whitespace changes stay visible in a block that also has more than 1500 other ch
 ## Changes since your last review
 
 When you press `y` or `Y`, `quickreview` also saves the current files, with uncommitted changes and untracked files. This works without comments to copy too. Press `S` to compare the files on disk with the saved files:
+
+![The changes since the last review, with the fixed code above the comment that asked for it](docs/images/since-review.png)
 
 - The view shows only new changes, also when the agent commits them. It fills while the agent works.
 - A comment on code that changed shows beside the old code, so that you can check the fix and press `r`.
