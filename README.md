@@ -28,7 +28,7 @@ Follow this loop to review changes with an agent:
 1. Read the diff. All changed files appear in one scrolling view.
 2. Press `c` to comment on a line, `v` to select multiple lines first, or `f` to flag a line without text.
 3. Press `y` to copy all open comments as Markdown, then paste them into your agent.
-4. Return to `quickreview` when the agent finishes to see the updated changes.
+4. Return to `quickreview` when the agent finishes, and press `S` to see only what changed since your review.
 5. Press `r` on each fixed comment to mark it as resolved.
 
 Press `?` at any time to open the key list.
@@ -84,7 +84,7 @@ Press `enter` to keep the filter or search. Case matters only when you type a ca
 | `space` | Mark the current file as viewed |
 | `enter` | Fold or show a file |
 | `p` | Preview the review as Markdown |
-| `y` | Copy all open comments |
+| `y` | Copy all open comments and end the review |
 
 In the comment editor, `enter` saves the comment, `shift+enter` (or `ctrl+j` or `alt+enter`) starts a new line, `ctrl+o` opens `$VISUAL` or `$EDITOR`, and `esc` cancels.
 
@@ -104,6 +104,7 @@ In the comment editor, `enter` saves the comment, `shift+enter` (or `ctrl+j` or 
 | --- | --- |
 | `b` | Choose the base branch |
 | `u` | Show or hide uncommitted changes |
+| `S` | Show only the changes since your last review, or all changes |
 | `ctrl+r` | Reload changes |
 | `q` | Quit |
 
@@ -140,7 +141,20 @@ The diff starts at the commit where your branch left the base branch and ends at
 
 - **Uncommitted changes**: Shown in amber with a bar beside each line, a label on each block, and a dot in the file list. This includes untracked files. Press `u` to hide them.
 - **Single commit**: Select a commit in the Commits panel to view only that commit. Press `esc` to return to all changes.
+- **Since your last review**: Press `S`, or select this row in the Commits panel, to view only what changed after you pressed `y`.
 - **Base branch**: The default is the default branch of `origin`, then `main`, `master`, or `trunk`. Press `b` to choose a different branch, or to type a tag or commit. `quickreview` remembers your choice for each branch.
+
+## Changes since your last review
+
+When you press `y`, `quickreview` also saves the current files, with uncommitted changes and untracked files. This works without open comments too. Press `S` to compare the files on disk with the saved files:
+
+- The view shows only new changes, also when the agent commits them. It fills while the agent works.
+- A comment on code that changed shows beside the old code, so that you can check the fix and press `r`.
+- After a rebase or a merge, files that only the base branch changed are left out. A file that both branches changed can also show changes from the base branch.
+
+Each `y` replaces the saved files of the branch. If files changed that `quickreview` did not show yet, `y` copies your comments but does not save the files. Read the new changes, then press `y` again.
+
+The saved files are in the Git objects of your repository, under the reference `refs/quickreview/`. Your index, branches and commits do not change. A normal `git push` does not send the saved files, but `git push --mirror` does.
 
 ## Automatic updates
 
@@ -156,7 +170,7 @@ When code moves, comments move with it. When the code for a comment changes, the
 
 ## Viewed files
 
-Press `space` to mark a file as viewed and fold it. The viewed mark clears automatically if the change in that file changes.
+Press `space` to mark a file as viewed and fold it. The viewed mark clears automatically if the change in that file changes. Press `S` to read only the new part of such a file.
 
 ## Settings and command-line flags
 

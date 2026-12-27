@@ -86,7 +86,7 @@ func location(c *Comment, o Options) string {
 	if c.Side == Old {
 		s += ", on removed code"
 	}
-	if c.Outdated {
+	if c.Outdated && !c.Unanchored {
 		s += ", on code that changed after this comment"
 	}
 	return s

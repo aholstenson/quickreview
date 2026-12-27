@@ -14,6 +14,8 @@ import (
 // much faster to read than the diffs. The zero value is not known.
 type State struct {
 	text string
+	// tree is the length of the end of text that is about the working tree.
+	tree int
 	// settled is false when a file changed so recently that a second change
 	// can have the same time.
 	settled bool
@@ -33,6 +35,9 @@ func (s State) SameAs(old State) bool {
 
 // Looks is true when the two states have no visible difference.
 func (s State) Looks(old State) bool { return s.Known() && s.text == old.text }
+
+// files returns the part of the state that is about the working tree and HEAD.
+func (s State) files() string { return s.text[len(s.text)-s.tree:] }
 
 // Settled is false when a file changed in the last two seconds.
 func (s State) Settled() bool { return s.settled }
@@ -63,6 +68,7 @@ func newState(base, baseHash string, all refs, tree workTree) State {
 	}
 	return State{
 		text:       fmt.Sprintf("%s\x00%s\x00%s\x00%s", base, baseHash, all.text, tree.text),
+		tree:       len(tree.text),
 		settled:    tree.settled,
 		submodules: tree.submodules,
 	}

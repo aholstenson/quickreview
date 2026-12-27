@@ -54,8 +54,12 @@ type Comment struct {
 	Uncommitted bool          `json:"uncommitted,omitempty"`
 	Resolved    bool          `json:"resolved,omitempty"`
 	// Outdated is true when the lines changed after the comment was written.
-	Outdated bool      `json:"outdated,omitempty"`
-	Created  time.Time `json:"created"`
+	Outdated bool `json:"outdated,omitempty"`
+	// Unanchored is true for removed lines that are not in the merge base. They
+	// were only in the files of the last review, and the comment is outdated
+	// from the start.
+	Unanchored bool      `json:"unanchored,omitempty"`
+	Created    time.Time `json:"created"`
 }
 
 // NewID returns a random comment ID.

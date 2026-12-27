@@ -138,7 +138,7 @@ func (m *Model) visible(p panel) []int {
 			offset := len(items) - len(m.snap.Commits)
 			keep = func(i int) bool {
 				if i < offset {
-					return items[i].work && f.match("Uncommitted")
+					return items[i].work && f.match("Uncommitted") || items[i].since && f.match("Since review")
 				}
 				k := &m.snap.Commits[i-offset]
 				return f.matchCommit(k.Hash, k.Subject, k.Author)

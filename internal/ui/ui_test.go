@@ -83,6 +83,8 @@ func TestMain(m *testing.M) {
 	// The git settings of the user must not change the results.
 	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// The tests must not write to the clipboard of the user.
+	os.Setenv("SSH_TTY", "/dev/null")
 	os.Exit(m.Run())
 }
 
@@ -1344,7 +1346,7 @@ func (a *app) outline(detail git.Detail) outlineMsg {
 		}
 		return out
 	}
-	s.All, s.Committed, s.Work = bare(s.All), nil, bare(s.Work)
+	s.All, s.Committed, s.Work, s.Since = bare(s.All), nil, bare(s.Work), nil
 	if detail == git.DetailCommits {
 		s.All, s.Work = nil, nil
 	}
@@ -1795,7 +1797,7 @@ func TestPartsWithFastKeys(t *testing.T) {
 	reset()
 	press('u')
 	a.partLoading = false
-	a.send(partMsg{snap: a.snap, err: errors.New("the disk is gone")})
+	a.send(partMsg{snap: a.snap, part: partCommitted, err: errors.New("the disk is gone")})
 	a.want("the disk is gone", "● uncommitted shown")
 }
 

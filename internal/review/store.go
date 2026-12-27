@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 )
 
 // Data is the saved review of one branch.
@@ -20,6 +22,18 @@ type Data struct {
 	// Viewed has the fingerprints of the file changes that the user marked as
 	// viewed.
 	Viewed []string `json:"viewed,omitempty"`
+	// Reviewed has the files from the time when the user copied the review. It
+	// is nil before the first time.
+	Reviewed *Reviewed `json:"reviewed,omitempty"`
+}
+
+// Reviewed identifies the files that the user reviewed. The hashes are the
+// values of a git.Point.
+type Reviewed struct {
+	Tree      string    `json:"tree"`
+	MergeBase string    `json:"mergeBase"`
+	Head      string    `json:"head"`
+	Time      time.Time `json:"time"`
 }
 
 const dataVersion = 1
@@ -43,6 +57,10 @@ func OpenStore(gitDir, branch string, detached bool) (*Store, error) {
 	s.Data.Branch = branch
 	return s, s.Reload()
 }
+
+// Name returns a name that identifies the review. It is valid as a file name and
+// in the name of a git reference.
+func (s *Store) Name() string { return strings.TrimSuffix(filepath.Base(s.path), ".json") }
 
 // Reload reads the saved review again.
 func (s *Store) Reload() error {

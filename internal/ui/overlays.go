@@ -212,7 +212,7 @@ var helpColumns = [2][]helpSection{
 			{"L", "column or top panel"}, {"+ -", "panel size"},
 		}},
 		{"Compare", []hint{
-			{"b", "choose base branch"}, {"u", "show or hide uncommitted"}, {"ctrl+r", "reload changes"}, {"q", "quit"},
+			{"b", "choose base branch"}, {"u", "show or hide uncommitted"}, {"S", "changes since your review"}, {"ctrl+r", "reload changes"}, {"q", "quit"},
 		}},
 	},
 	{
@@ -220,7 +220,7 @@ var helpColumns = [2][]helpSection{
 			{"v", "select lines"}, {"J K", "select down, up"}, {"c", "comment on line or range"}, {"C", "comment on file"},
 			{"R", "comment on whole review"}, {"f", "flag without a comment"}, {"e x", "edit, delete"},
 			{"r", "resolve or reopen"}, {"H", "show or hide resolved"}, {"space", "mark file as viewed"},
-			{"enter", "fold or show a file"}, {"p", "preview Markdown"}, {"y", "copy open comments"},
+			{"enter", "fold or show a file"}, {"p", "preview Markdown"}, {"y", "copy comments, end review"},
 		}},
 		{"Mouse", []hint{
 			{"click", "select an item or a key hint"}, {"drag", "select lines"},

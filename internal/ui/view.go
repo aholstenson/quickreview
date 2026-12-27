@@ -109,6 +109,12 @@ func (m *Model) drawTitle(c *canvas) {
 	switch {
 	case m.scope.work && m.doc.commit == nil:
 		x = c.put(x, 0, right, "uncommitted   ", t.amber, false)
+	case m.scope.since && m.doc.commit == nil:
+		text := "since your review"
+		if r := m.store.Data.Reviewed; r != nil {
+			text += ", " + ago(r.Time, m.now())
+		}
+		x = c.put(x, 0, right, text+"   ", t.blue, false)
 	case m.doc.commit != nil:
 		text := "commit " + m.doc.commit.Short
 		if i := slices.IndexFunc(m.snap.Commits, func(k git.Commit) bool { return k.Hash == m.doc.commit.Hash }); i >= 0 {
@@ -117,7 +123,7 @@ func (m *Model) drawTitle(c *canvas) {
 		x = c.put(x, 0, right, text+"   ", t.blue, false)
 	}
 	if m.doc.partial {
-		if m.snap.Detail != git.DetailCommits {
+		if m.snap.Detail != git.DetailCommits && !m.doc.since {
 			x = c.put(x, 0, right, plural(len(m.doc.files), "file")+"  ", t.soft, false)
 		}
 		c.put(x, 0, right, "reading the changes…", t.faint, false)
@@ -158,7 +164,7 @@ func (m *Model) drawDiff(c *canvas, area rect) {
 		if len(m.doc.files) > 0 {
 			m.drawFileHeader(c, rect{area.x, area.y, area.w, 1}, m.currentFile(), m.focus == panelDiff)
 		}
-		if len(m.doc.files) > 0 || m.snap.Detail == git.DetailCommits {
+		if len(m.doc.files) > 0 || m.doc.since || m.snap.Detail == git.DetailCommits {
 			c.put(area.x+gutter, area.y+2, area.x+area.w, "Reading the changes…", t.faint, false)
 		}
 		m.drawKeycap(c, area.x+area.w-2-keycapWidth, area.y, panelDiff)
@@ -169,9 +175,14 @@ func (m *Model) drawDiff(c *canvas, area rect) {
 		if m.scope != (scope{}) {
 			title = "No changes here"
 		}
+		text := "b selects a different base branch. ctrl+r reads the changes again."
+		if m.doc.since {
+			title = "No changes since your last review"
+			text = "New changes show here when the files change. S shows all changes."
+		}
 		x := area.x + 2
 		c.put(x, area.y+1, area.x+area.w, title, t.text, true)
-		c.put(x, area.y+2, area.x+area.w, "b selects a different base branch. ctrl+r reads the changes again.", t.soft, false)
+		c.put(x, area.y+2, area.x+area.w, text, t.soft, false)
 		if m.hideUncommitted {
 			c.put(x, area.y+3, area.x+area.w, "Uncommitted changes are hidden. u shows them.", t.amber, false)
 		}
@@ -524,6 +535,15 @@ func (m *Model) drawFooter(c *canvas) {
 		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"enter", "fold"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"?", "help"}}
 	default:
 		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"v", "select"}, {"c", "comment"}, {"f", "flag"}, {"space", "viewed"}, {"u", "uncommitted"}, {"?", "help"}}
+	}
+	if m.mode == modeNormal && m.selection == nil && m.hasSince() && len(hints) > 0 {
+		text := "since review"
+		if m.scope.since {
+			text = "all changes"
+		}
+		if m.scope.since || len(m.snap.Since) > 0 {
+			hints = append([]hint{{"S", text}}, hints...)
+		}
 	}
 	m.drawHints(c, hints)
 }

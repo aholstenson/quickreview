@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/aholstenson/quickreview/internal/git"
 )
 
 // copiedMsg tells that the text went to the system clipboard. When direct is
@@ -14,22 +16,24 @@ import (
 type copiedMsg struct {
 	count  int
 	direct bool
+	// seen is the state of the branch that the user reviewed.
+	seen *git.Snapshot
 }
 
 // copyText puts text on the clipboard. It uses the clipboard program of the
 // system, because many terminals block the clipboard code by default. In an SSH
 // session only the terminal can reach the clipboard of the user.
-func copyText(text string, count int) tea.Cmd {
+func copyText(text string, count int, seen *git.Snapshot) tea.Cmd {
 	return func() tea.Msg {
 		if c := clipboardCommand(); c != nil {
 			c.Stdin = strings.NewReader(text)
 			if c.Run() == nil {
-				return copiedMsg{count, true}
+				return copiedMsg{count, true, seen}
 			}
 		}
 		return tea.BatchMsg{
 			tea.SetClipboard(text),
-			func() tea.Msg { return copiedMsg{count, false} },
+			func() tea.Msg { return copiedMsg{count, false, seen} },
 		}
 	}
 }

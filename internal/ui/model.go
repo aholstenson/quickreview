@@ -41,7 +41,9 @@ const (
 
 // scope selects the changes on the screen. The zero value is the whole branch.
 type scope struct {
-	work   bool
+	work bool
+	// since is true for the changes after the last review.
+	since  bool
 	commit string
 }
 
@@ -203,7 +205,7 @@ func (m *Model) Init() tea.Cmd {
 func (m *Model) load() tea.Cmd {
 	m.loading = true
 	ctx, repo, base := m.ctx, m.repo, m.opts.Base
-	keep := keepParts{committed: m.hideUncommitted, work: m.scope.work, lines: m.smallPart}
+	keep := keepParts{screen: m.part(), lines: m.smallPart}
 	if m.snap != nil {
 		return func() tea.Msg { return readBranch(ctx, repo, base, keep, nil) }
 	}
@@ -250,15 +252,19 @@ func readBranch(ctx context.Context, repo *git.Repo, from string, keep keepParts
 			base = msg.store.Data.Base
 		}
 	}
+	var since git.Point
+	if msg.store != nil {
+		since = point(msg.store)
+	}
 	var show func(*git.Snapshot)
 	if outline != nil && msg.store != nil {
 		store := msg.store
 		show = func(s *git.Snapshot) { outline(outlineMsg{snap: s, docs: newDocuments(s, keep), store: store}) }
 	}
-	msg.snap, msg.err = repo.LoadWithOutline(ctx, base, show)
+	msg.snap, msg.err = repo.LoadWithOutline(ctx, base, since, show)
 	if msg.err != nil && from == "" && base != "" {
 		// The saved base can be a branch that does not exist now.
-		if msg.snap, msg.err = repo.LoadWithOutline(ctx, "", show); msg.err == nil {
+		if msg.snap, msg.err = repo.LoadWithOutline(ctx, "", since, show); msg.err == nil {
 			msg.notice = "The branch " + base + " is gone. Now compared with " + msg.snap.Base + "."
 		}
 	}
@@ -274,6 +280,14 @@ func readBranch(ctx context.Context, repo *git.Repo, from string, keep keepParts
 	msg.anchored = review.Reanchor(msg.store.Data.Comments, source(ctx, repo, msg.snap, msg.store.Data.Comments))
 	go warmLanguages(msg.anchored)
 	return msg
+}
+
+// point returns the files of the last review.
+func point(s *review.Store) git.Point {
+	if r := s.Data.Reviewed; r != nil {
+		return git.Point{Tree: r.Tree, MergeBase: r.MergeBase, Head: r.Head}
+	}
+	return git.Point{}
 }
 
 // partial is true while only the outline of the branch is there.
@@ -400,10 +414,13 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		return nil
 	case copiedMsg:
-		if msg.direct {
-			return m.say("✓ Copied "+plural(msg.count, "comment"), "Paste them into your agent.")
+		title, text := "✓ Copied "+plural(msg.count, "comment"), "Paste them into your agent."
+		if !msg.direct {
+			title, text = "✓ Sent "+plural(msg.count, "comment")+" to the terminal", "If the paste is empty, permit clipboard access in the terminal settings."
 		}
-		return m.say("✓ Sent "+plural(msg.count, "comment")+" to the terminal", "If the paste is empty, permit clipboard access in the terminal settings.")
+		return tea.Batch(m.say(title, text), m.saveReviewed(msg.seen, false))
+	case reviewedMsg:
+		return m.reviewed(msg)
 	case baseMsg:
 		return m.baseLoaded(msg)
 	case branchesMsg:
@@ -475,7 +492,7 @@ func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 	if m.scope.commit != "" && !slices.ContainsFunc(m.snap.Commits, func(c git.Commit) bool { return c.Hash == m.scope.commit }) {
 		m.scope = scope{}
 	}
-	if m.scope.work && len(m.snap.Work) == 0 {
+	if m.scope.work && len(m.snap.Work) == 0 || m.scope.since && !m.hasSince() {
 		m.scope = scope{}
 	}
 	if first && (m.doc == nil || m.doc.partial) {
@@ -532,33 +549,43 @@ func (m *Model) showScope() tea.Cmd {
 			return m.loadCommit(s.Commits[i])
 		}
 		m.setDocument(doc)
-	case m.scope.work:
-		if m.docs.work == nil {
-			return m.loadPart(true)
-		}
-		m.setDocument(m.docs.work)
-	case m.hideUncommitted:
-		if m.docs.committed == nil {
-			return m.loadPart(false)
-		}
-		m.setDocument(m.docs.committed)
 	default:
-		m.setDocument(m.docs.all)
+		p := m.part()
+		doc := *m.docs.part(p)
+		if doc == nil {
+			return m.loadPart(p)
+		}
+		m.setDocument(doc)
 	}
 	return nil
+}
+
+// part returns the part of the branch that the scope needs.
+func (m *Model) part() part {
+	switch {
+	case m.scope.commit != "":
+		return partNone
+	case m.scope.since:
+		return partSince
+	case m.scope.work:
+		return partWork
+	case m.hideUncommitted:
+		return partCommitted
+	}
+	return partNone
 }
 
 // partMsg has a part of the branch that was too large to keep.
 type partMsg struct {
 	snap *git.Snapshot
-	work bool
+	part part
 	doc  *document
 	err  error
 }
 
-// loadPart reads the uncommitted or the committed changes. The diff on the
-// screen stays until they are there.
-func (m *Model) loadPart(work bool) tea.Cmd {
+// loadPart reads a part of the branch. The diff on the screen stays until the
+// part is there.
+func (m *Model) loadPart(p part) tea.Cmd {
 	if m.partLoading {
 		// The end of the current load starts the next load.
 		return nil
@@ -566,16 +593,18 @@ func (m *Model) loadPart(work bool) tea.Cmd {
 	m.partLoading = true
 	ctx, repo, s := m.ctx, m.repo, m.snap
 	return func() tea.Msg {
-		msg := partMsg{snap: s, work: work}
-		var files []diff.File
-		if work {
-			if files, msg.err = repo.WorkDiff(ctx, s); msg.err == nil {
-				msg.doc = workDocument(s, files)
-			}
-		} else if files, msg.err = repo.CommittedDiff(ctx, s); msg.err == nil {
-			msg.doc = committedDocument(s, files)
+		read, document := repo.CommittedDiff, committedDocument
+		switch p {
+		case partWork:
+			read, document = repo.WorkDiff, workDocument
+		case partSince:
+			read, document = repo.SinceDiff, sinceDocument
 		}
-		return msg
+		files, err := read(ctx, s)
+		if err != nil {
+			return partMsg{snap: s, part: p, err: err}
+		}
+		return partMsg{snap: s, part: p, doc: document(s, files)}
 	}
 }
 
@@ -587,18 +616,15 @@ func (m *Model) partLoaded(msg partMsg) tea.Cmd {
 		// The branch changed while git was busy.
 	case msg.err != nil:
 		cmd = m.fail(msg.err)
-		if m.scope.work == msg.work {
-			m.scope.work, m.hideUncommitted = false, false
+		if m.part() == msg.part {
+			m.scope, m.hideUncommitted = scope{}, false
 			return tea.Batch(cmd, m.showScope())
 		}
-	case msg.work:
-		m.docs.work = msg.doc
 	default:
-		m.docs.committed = msg.doc
+		*m.docs.part(msg.part) = msg.doc
 	}
-	waits := m.scope.work && m.docs.work != m.doc ||
-		m.scope == scope{} && m.hideUncommitted && m.docs.committed != m.doc
-	if m.snap == nil || !waits {
+	p := m.part()
+	if m.snap == nil || p == partNone || *m.docs.part(p) == m.doc {
 		// The user went to different changes while git was busy.
 		return cmd
 	}
@@ -676,7 +702,7 @@ func (m *Model) setDocument(d *document) {
 // keepOpen keeps the open files open when their changes are different after a
 // load. Without this, a large file folds while the user reads it.
 func (m *Model) keepOpen(old, d *document) {
-	if old == nil || old == d || old.partial || old.whole != d.whole || old.commit != d.commit {
+	if old == nil || old == d || old.partial || old.whole != d.whole || old.since != d.since || old.commit != d.commit {
 		return
 	}
 	for i, f := range old.files {

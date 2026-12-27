@@ -82,6 +82,12 @@ type Snapshot struct {
 	Committed []diff.File
 	// Work is the diff from HEAD to the working tree, with untracked files.
 	Work []diff.File
+	// Point is the state of the files that Since is compared with.
+	Point Point
+	// Since is the diff from Point to the working tree, without the files that
+	// only the base branch changed. SinceErr tells why git could not read it.
+	Since    []diff.File
+	SinceErr error
 }
 
 // Open finds the repository that contains dir.
@@ -123,6 +129,8 @@ func (r *Repo) run(ctx context.Context, c *command, args ...string) (string, err
 	cmd := exec.CommandContext(ctx, "git", append([]string{
 		"-c", "core.quotePath=false",
 		"-c", "diff.suppressBlankEmpty=false",
+		// This check can stop git add for a file that git diff can read.
+		"-c", "core.safecrlf=false",
 	}, args...)...)
 	cmd.Dir = r.Root
 	// Optional locks can stop a git command that runs at the same time.
@@ -260,14 +268,15 @@ func (r *Repo) Branches(ctx context.Context) ([]string, error) {
 // Load reads the commits and the diffs of the current branch. An empty base
 // selects the default base.
 func (r *Repo) Load(ctx context.Context, base string) (*Snapshot, error) {
-	return r.LoadWithOutline(ctx, base, nil)
+	return r.LoadWithOutline(ctx, base, Point{}, nil)
 }
 
-// LoadWithOutline is the same as Load, but it first gives the parts that git
-// can read quickly to outline. It calls outline from a different goroutine, at
-// most two times, and never after it returned.
-func (r *Repo) LoadWithOutline(ctx context.Context, base string, outline func(*Snapshot)) (*Snapshot, error) {
-	s := &Snapshot{Base: base}
+// LoadWithOutline is the same as Load, but it also reads the changes after a
+// point. When outline is not nil, it gets the parts that git can read quickly
+// before the load ends. LoadWithOutline calls outline from a different
+// goroutine, at most two times, and never after it returned.
+func (r *Repo) LoadWithOutline(ctx context.Context, base string, since Point, outline func(*Snapshot)) (*Snapshot, error) {
+	s := &Snapshot{Base: base, Point: since}
 	ctx, cancel := context.WithCancel(ctx)
 	// These two commands start before all others. Then the state is never newer
 	// than the changes, and a change during the load is not lost.
@@ -348,7 +357,7 @@ func (r *Repo) CheckBase(ctx context.Context, base string) error {
 	return err
 }
 
-// loadDiffs reads the commits and the three diffs at the same time.
+// loadDiffs reads the commits and the diffs at the same time.
 func (r *Repo) loadDiffs(ctx context.Context, s *Snapshot, tree func() workTree, outline func(*Snapshot)) error {
 	allCtx, stopAll := context.WithCancel(ctx)
 	defer stopAll()
@@ -400,15 +409,25 @@ func (r *Repo) loadDiffs(ctx context.Context, s *Snapshot, tree func() workTree,
 		<-indexReady
 		s.All, allErr = r.diff(allCtx, index, s.MergeBase)
 	})
+	if s.Point != (Point{}) {
+		wg.Go(func() {
+			<-indexReady
+			s.Since, s.SinceErr = r.pointDiff(ctx, index, s.Point)
+		})
+	}
 	wg.Wait()
 	if err := cmp.Or(logErr, committedErr, workErr); err != nil {
 		return err
 	}
 	if len(s.Work) == 0 {
 		s.All = s.Committed
-		return nil
+	} else if allErr != nil {
+		return allErr
 	}
-	return allErr
+	if s.SinceErr == nil {
+		s.Since, s.SinceErr = r.finishSince(ctx, s, s.Since, s.Work)
+	}
+	return ctx.Err()
 }
 
 // outlineDelay is the time to wait for the files before the commits are shown
@@ -453,10 +472,12 @@ func (r *Repo) outline(ctx context.Context, s Snapshot, tree func() workTree, sh
 	show(&files)
 }
 
-// changedFiles returns the files that are different from a revision, without
-// their lines and without untracked files.
-func (r *Repo) changedFiles(ctx context.Context, rev string) ([]diff.File, error) {
-	out, err := r.run(ctx, nil, "diff", "--raw", "-z", "--no-ext-diff", "--no-textconv", "--no-relative", "--find-renames", rev, "--")
+// changedFiles returns the files that are different between two revisions, or
+// between one revision and the working tree. The result has no lines and no
+// untracked files.
+func (r *Repo) changedFiles(ctx context.Context, revs ...string) ([]diff.File, error) {
+	args := []string{"diff", "--raw", "-z", "--no-ext-diff", "--no-textconv", "--no-relative", "--find-renames"}
+	out, err := r.run(ctx, nil, append(append(args, revs...), "--")...)
 	if err != nil {
 		return nil, err
 	}
@@ -515,7 +536,12 @@ func (r *Repo) loadUnborn(ctx context.Context, s *Snapshot, all refs, tree workT
 	}
 	diff.MarkAll(s.Work)
 	diff.MarkAll(s.All)
-	return s, nil
+	if s.Point != (Point{}) {
+		if s.Since, s.SinceErr = r.pointDiff(ctx, index, s.Point); s.SinceErr == nil {
+			s.Since, s.SinceErr = r.finishSince(ctx, s, s.Since, s.Work)
+		}
+	}
+	return s, ctx.Err()
 }
 
 // CommittedDiff reads the Committed files of a snapshot again.
@@ -585,23 +611,32 @@ func (r *Repo) indexWithUntracked(ctx context.Context, paths []string) (*command
 	if len(paths) == 0 {
 		return nil, none
 	}
-	dir, err := os.MkdirTemp("", "quickreview-index-")
+	env, cleanup, err := r.tempIndex()
 	if err != nil {
 		return nil, none
 	}
-	cleanup := func() { os.RemoveAll(dir) }
-	index := filepath.Join(dir, "index")
-	if err := copyIndex(filepath.Join(r.gitDir, "index"), index); err != nil && !errors.Is(err, os.ErrNotExist) {
-		cleanup()
-		return nil, none
-	}
-	c := &command{env: []string{"GIT_INDEX_FILE=" + index, "GIT_LITERAL_PATHSPECS=1"}}
-	add := &command{env: c.env, stdin: strings.NewReader(strings.Join(paths, "\x00"))}
+	add := &command{env: env, stdin: strings.NewReader(strings.Join(paths, "\x00"))}
 	if _, err := r.run(ctx, add, "add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
 		cleanup()
 		return nil, none
 	}
-	return c, cleanup
+	return &command{env: env}, cleanup
+}
+
+// tempIndex makes a copy of the index, and returns the environment for the
+// commands that use the copy. Paths in these commands have no wildcards.
+func (r *Repo) tempIndex() (env []string, cleanup func(), err error) {
+	dir, err := os.MkdirTemp("", "quickreview-index-")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup = func() { os.RemoveAll(dir) }
+	index := filepath.Join(dir, "index")
+	if err := copyIndex(filepath.Join(r.gitDir, "index"), index); err != nil && !errors.Is(err, os.ErrNotExist) {
+		cleanup()
+		return nil, nil, err
+	}
+	return []string{"GIT_INDEX_FILE=" + index, "GIT_LITERAL_PATHSPECS=1"}, cleanup, nil
 }
 
 // copyIndex keeps the time of the index. git reads the content of a file again

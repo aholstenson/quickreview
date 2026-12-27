@@ -38,6 +38,9 @@ func (m *Model) commitHeight() int {
 	if len(m.snap.Work) > 0 {
 		n++
 	}
+	if hasPoint(m.snap) {
+		n++
+	}
 	return n
 }
 
@@ -245,7 +248,7 @@ func (m *Model) listRows(p panel, tree bool) []sideRow {
 
 func (m *Model) fileRows(tree bool, visible []int) []sideRow {
 	if len(m.doc.files) == 0 {
-		if m.doc.partial && m.snap.Detail == git.DetailCommits {
+		if m.doc.partial && (m.doc.since || m.snap.Detail == git.DetailCommits) {
 			return m.message("Reading the files…")
 		}
 		return m.message("No changed files")
@@ -323,6 +326,12 @@ func (m *Model) commitRows(visible []int) []sideRow {
 		case i >= offset:
 			k := &m.snap.Commits[i-offset]
 			rows = append(rows, row(i, k.Short, clean(k.Subject), t.text, t.faint))
+		case items[i].since:
+			color := t.blue
+			if len(m.snap.Since) == 0 {
+				color = t.soft
+			}
+			rows = append(rows, row(i, "New", m.sinceText(), color, color))
 		case items[i].work:
 			rows = append(rows, row(i, "●", "Uncommitted, "+plural(len(m.snap.Work), "file"), t.amber, t.amber))
 		default:
@@ -455,6 +464,8 @@ func (m *Model) drawTopPanel(c *canvas, area rect) {
 	switch {
 	case m.scope.work:
 		status, color = "Uncommitted only", t.amber
+	case m.scope.since:
+		status, color = "Since your last review", t.blue
 	case m.doc.commit != nil:
 		status, color = m.doc.commit.Short+"  "+clean(m.doc.commit.Subject), t.blue
 	}

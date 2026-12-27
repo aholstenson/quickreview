@@ -98,6 +98,8 @@ func (m *Model) commonKey(key string) (tea.Cmd, bool) {
 		m.resizePanel(-1)
 	case "u":
 		return m.toggleUncommitted(), true
+	case "S":
+		return m.toggleSince(), true
 	case "H":
 		m.hideResolved = !m.hideResolved
 		m.rebuild()
@@ -323,6 +325,9 @@ func (m *Model) selectItem(p panel, i int) tea.Cmd {
 // commitItems returns the scope of each row in the commits panel.
 func (m *Model) commitItems() []scope {
 	out := []scope{{}}
+	if m.hasSince() {
+		out = append(out, scope{since: true})
+	}
 	if len(m.snap.Work) > 0 && !m.hideUncommitted {
 		out = append(out, scope{work: true})
 	}
@@ -337,7 +342,7 @@ func (m *Model) toggleUncommitted() tea.Cmd {
 		return m.say("Uncommitted changes", "There are none.")
 	}
 	m.hideUncommitted = !m.hideUncommitted
-	if m.scope.work {
+	if m.scope.work || m.scope.since {
 		m.scope = scope{}
 	}
 	m.syncCommit()
@@ -444,6 +449,7 @@ func (m *Model) anchor(c review.Comment) review.Comment {
 	moved := review.Reanchor([]review.Comment{c}, source(m.ctx, m.repo, m.snap, nil))[0]
 	commit := m.doc.at
 	if !moved.Outdated || commit == "" {
+		moved.Unanchored = moved.Outdated && m.doc.since && c.Side == review.Old
 		return moved
 	}
 	c.Commit = commit
@@ -473,10 +479,12 @@ func (m *Model) deleteKey(key string) tea.Cmd {
 	return nil
 }
 
+// copyReview copies the open comments. This is the end of a review, and the
+// program then also saves the files.
 func (m *Model) copyReview() tea.Cmd {
 	d := m.markdown()
 	if d.Count == 0 {
-		return m.say("Nothing to copy", "There are no open comments. c adds one.")
+		return m.saveReviewed(m.snap, true)
 	}
-	return copyText(d.Text, d.Count)
+	return copyText(d.Text, d.Count, m.snap)
 }

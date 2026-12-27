@@ -39,6 +39,8 @@ type document struct {
 	whole bool
 	// partial is true when the files have no lines yet.
 	partial bool
+	// since is true when the document has the changes after the last review.
+	since bool
 	// byPath and byOldPath have the file index. byOldPath has only renamed
 	// files.
 	byPath, byOldPath map[string]int
@@ -129,13 +131,38 @@ func (f *docFile) shown(hunk, line, limit int) string {
 }
 
 // documents are the parts of the branch that the user can put on the screen
-// without git. committed and work are nil when they are too large to keep.
-type documents struct{ all, committed, work *document }
+// without git. The parts other than all are nil when they are too large to keep.
+// since is also nil when there is no review to compare with.
+type documents struct{ all, committed, work, since *document }
+
+// part is a part of the branch that git can read again when it is not in
+// documents.
+type part int
+
+const (
+	// partNone is for all other changes: the whole branch or one commit.
+	partNone part = iota
+	partCommitted
+	partWork
+	partSince
+)
+
+func (d *documents) part(p part) **document {
+	switch p {
+	case partCommitted:
+		return &d.committed
+	case partWork:
+		return &d.work
+	case partSince:
+		return &d.since
+	}
+	return &d.all
+}
 
 // keepParts tells which parts stay in memory after a load.
 type keepParts struct {
-	// committed and work are true for a part that is on the screen.
-	committed, work bool
+	// screen is the part that is on the screen.
+	screen part
 	// lines is the largest size of a part that stays when it is not on the
 	// screen.
 	lines int
@@ -162,18 +189,30 @@ func newDocuments(s *git.Snapshot, keep keepParts) documents {
 	d.all.whole = true
 	// Without uncommitted changes, the committed part has the same lines as the
 	// complete diff.
-	if keep.committed || len(s.Work) == 0 || keep.fits(s.Committed) {
+	if keep.screen == partCommitted || len(s.Work) == 0 || keep.fits(s.Committed) {
 		d.committed = committedDocument(s, s.Committed)
 	}
-	if keep.work || keep.fits(s.Work) {
+	if keep.screen == partWork || keep.fits(s.Work) {
 		d.work = workDocument(s, s.Work)
 	}
-	for _, doc := range []*document{d.all, d.committed, d.work} {
+	if hasPoint(s) && (keep.screen == partSince || keep.fits(s.Since)) {
+		d.since = sinceDocument(s, s.Since)
+	}
+	for _, doc := range []*document{d.all, d.committed, d.work, d.since} {
 		if doc != nil {
 			doc.partial = s.Detail != git.DetailFull
 		}
 	}
-	s.Committed, s.Work = nil, diff.WithoutLines(s.Work)
+	s.Committed, s.Work, s.Since = nil, diff.WithoutLines(s.Work), diff.WithoutLines(s.Since)
+	return d
+}
+
+// hasPoint is true when the snapshot has the changes after the last review.
+func hasPoint(s *git.Snapshot) bool { return s.Point != git.Point{} && s.SinceErr == nil }
+
+func sinceDocument(s *git.Snapshot, files []diff.File) *document {
+	d := newDocument(files, s.Point.Tree, git.WorkTree, nil)
+	d.since = true
 	return d
 }
 
@@ -493,13 +532,24 @@ func (rs *rowSet) place(d *document, c *review.Comment, o rowOptions, sides map[
 		return header, true
 	}
 	f := d.files[fi]
-	key := fileSide{fi, c.Side}
-	lines, ok := sides[key]
-	if !ok {
-		lines = review.SideLines(f.File, c.Side)
-		sides[key] = lines
+	linesOf := func(side review.Side) []review.Numbered {
+		key := fileSide{fi, side}
+		lines, ok := sides[key]
+		if !ok {
+			lines = review.SideLines(f.File, side)
+			sides[key] = lines
+		}
+		return lines
 	}
-	start, end, exact := c.PlaceIn(lines)
+	side := c.Side
+	start, end, exact := c.PlaceIn(linesOf(side))
+	if d.since && c.Outdated {
+		// The code that the comment is about changed after the review. This
+		// document shows it as removed lines.
+		if first, last, ok := c.Find(linesOf(review.Old)); ok {
+			side, start, end, exact = review.Old, first, last, true
+		}
+	}
 	if !exact && !o.wholeBranch {
 		return linePos{}, false
 	}
@@ -509,7 +559,7 @@ func (rs *rowSet) place(d *document, c *review.Comment, o rowOptions, sides map[
 	for hi := range f.Hunks {
 		for li, l := range f.Hunks[hi].Lines {
 			n := int(l.New)
-			if c.Side == review.Old {
+			if side == review.Old {
 				n = int(l.Old)
 			}
 			pos := linePos{fi, hi, li}
