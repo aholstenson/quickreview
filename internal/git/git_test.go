@@ -1,0 +1,191 @@
+package git
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aholstenson/quickreview/internal/diff"
+)
+
+type fixture struct {
+	t   *testing.T
+	dir string
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	f := &fixture{t, t.TempDir()}
+	f.git("init", "-q", "-b", "main")
+	f.git("config", "user.name", "Test")
+	f.git("config", "user.email", "test@example.com")
+	return f
+}
+
+func (f *fixture) git(args ...string) string {
+	f.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = f.dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		f.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (f *fixture) write(path, text string) {
+	f.t.Helper()
+	full := filepath.Join(f.dir, path)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) commit(msg string) {
+	f.git("add", "-A")
+	f.git("commit", "-q", "-m", msg)
+}
+
+func (f *fixture) load(base string) *Snapshot {
+	f.t.Helper()
+	r, err := Open(context.Background(), f.dir)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	s, err := r.Load(context.Background(), base)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return s
+}
+
+func TestLoadMarksUncommittedLines(t *testing.T) {
+	f := newFixture(t)
+	f.write("a.txt", "one\ntwo\nthree\nfour\nfive\n")
+	f.commit("Start")
+	f.git("checkout", "-q", "-b", "work")
+	f.write("a.txt", "one\nTWO\nthree\nfour\nfive\n")
+	f.commit("Change two")
+	f.write("a.txt", "one\nTWO\nthree\nfive\nsix\n")
+	f.write("dir/new file.txt", "new\n")
+	status := f.git("status", "--porcelain")
+
+	s := f.load("")
+	if s.Base != "main" || s.Branch != "work" || len(s.Commits) != 1 || s.Commits[0].Subject != "Change two" {
+		t.Fatalf("bad snapshot: %+v", s)
+	}
+	if len(s.All) != 2 || len(s.Committed) != 1 || len(s.Work) != 2 {
+		t.Fatalf("got %d, %d and %d files", len(s.All), len(s.Committed), len(s.Work))
+	}
+	got := map[string]bool{}
+	for _, h := range s.All[0].Hunks {
+		for _, l := range h.Lines {
+			if l.Kind != diff.Context {
+				got[string(l.Kind)+l.Text] = l.Uncommitted
+			}
+		}
+	}
+	want := map[string]bool{"-two": false, "+TWO": false, "-four": true, "+six": true}
+	for k, v := range want {
+		if u, ok := got[k]; !ok || u != v {
+			t.Errorf("%q: found %v, uncommitted %v, want uncommitted %v", k, ok, u, v)
+		}
+	}
+	if n := s.All[1]; n.Path != "dir/new file.txt" || n.Status != diff.StatusAdded || !n.Uncommitted {
+		t.Errorf("bad untracked file: %+v", n)
+	}
+	if after := f.git("status", "--porcelain"); after != status {
+		t.Errorf("the index changed:\n%s\n%s", status, after)
+	}
+}
+
+func TestLoadUsesMergeBase(t *testing.T) {
+	f := newFixture(t)
+	f.write("a.txt", "a\n")
+	f.commit("Start")
+	f.git("checkout", "-q", "-b", "work")
+	f.write("b.txt", "b\n")
+	f.commit("Add b")
+	f.git("checkout", "-q", "main")
+	f.write("c.txt", "c\n")
+	f.commit("Add c on main")
+	f.git("checkout", "-q", "work")
+	s := f.load("main")
+	if len(s.All) != 1 || s.All[0].Path != "b.txt" {
+		t.Fatalf("the diff must not include changes on main: %+v", s.All)
+	}
+}
+
+func TestLoadIgnoresDiffSettings(t *testing.T) {
+	f := newFixture(t)
+	f.write("a.txt", "a\n")
+	f.commit("Start")
+	f.git("config", "diff.noprefix", "true")
+	f.git("config", "color.ui", "always")
+	f.git("config", "diff.external", "false")
+	f.write("a.txt", "b\n")
+	s := f.load("main")
+	if len(s.All) != 1 || s.All[0].Path != "a.txt" || len(s.All[0].Hunks) != 1 {
+		t.Fatalf("bad diff: %+v", s.All)
+	}
+}
+
+func TestLoadWithoutCommits(t *testing.T) {
+	f := newFixture(t)
+	f.write("a.txt", "a\n")
+	s := f.load("")
+	if len(s.All) != 1 || !s.All[0].Uncommitted {
+		t.Fatalf("bad snapshot: %+v", s)
+	}
+}
+
+func TestLoadErrors(t *testing.T) {
+	f := newFixture(t)
+	f.write("a.txt", "a\n")
+	f.commit("Start")
+	r, err := Open(context.Background(), f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Load(context.Background(), "nope"); err == nil || !strings.Contains(err.Error(), `"nope"`) {
+		t.Errorf("got %v", err)
+	}
+	f.git("branch", "-m", "main", "other")
+	if _, err := r.Load(context.Background(), ""); err != ErrNoBase {
+		t.Errorf("got %v, want ErrNoBase", err)
+	}
+}
+
+func TestCommitDiffOfFirstCommit(t *testing.T) {
+	f := newFixture(t)
+	f.write("a.txt", "a\n")
+	f.commit("Start")
+	r, err := Open(context.Background(), f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := r.CommitDiff(context.Background(), f.git("rev-parse", "HEAD"))
+	if err != nil || len(files) != 1 || files[0].Status != diff.StatusAdded {
+		t.Fatalf("got %+v, %v", files, err)
+	}
+}
+
+func TestDefaultBaseOnMainUsesRemote(t *testing.T) {
+	f := newFixture(t)
+	f.write("a.txt", "a\n")
+	f.commit("Start")
+	f.git("update-ref", "refs/remotes/origin/main", "HEAD")
+	f.write("a.txt", "b\n")
+	f.commit("Not pushed")
+	if s := f.load(""); s.Base != "origin/main" || len(s.Commits) != 1 {
+		t.Fatalf("base %q with %d commits", s.Base, len(s.Commits))
+	}
+}
