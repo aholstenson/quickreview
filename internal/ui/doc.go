@@ -74,12 +74,12 @@ func (f *docFile) display(l *diff.Line) string {
 	return clean(l.Text)
 }
 
-// setHighlight stores the colors for the lines that did not change since the
-// colors were made.
-func (f *docFile) setHighlight(oldLines, newLines [][]highlight.Span) {
-	f.spans = make([][][]highlight.Span, len(f.Hunks))
+// lineColors returns the colors by hunk and line, for the lines that did not
+// change since the colors were made.
+func (f *docFile) lineColors(oldLines, newLines [][]highlight.Span) [][][]highlight.Span {
+	out := make([][][]highlight.Span, len(f.Hunks))
 	for h := range f.Hunks {
-		f.spans[h] = make([][]highlight.Span, len(f.Hunks[h].Lines))
+		out[h] = make([][]highlight.Span, len(f.Hunks[h].Lines))
 		for i, l := range f.Hunks[h].Lines {
 			lines, n := newLines, l.New
 			if l.Kind == diff.Removed {
@@ -88,15 +88,26 @@ func (f *docFile) setHighlight(oldLines, newLines [][]highlight.Span) {
 			if n < 1 || n > len(lines) {
 				continue
 			}
-			text := ""
-			for _, s := range lines[n-1] {
-				text += s.Text
-			}
-			if text != "" && text == strings.TrimSuffix(l.Text, "\r") {
-				f.spans[h][i] = cleanSpans(lines[n-1])
+			if spansHaveText(lines[n-1], strings.TrimSuffix(l.Text, "\r")) {
+				out[h][i] = cleanSpans(lines[n-1])
 			}
 		}
 	}
+	return out
+}
+
+func spansHaveText(spans []highlight.Span, text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, s := range spans {
+		rest, ok := strings.CutPrefix(text, s.Text)
+		if !ok {
+			return false
+		}
+		text = rest
+	}
+	return text == ""
 }
 
 type rowKind uint8
@@ -265,7 +276,7 @@ func buildRows(d *document, o rowOptions) *rowSet {
 			for li := range h.Lines {
 				text := f.display(&h.Lines[li])
 				r := row{kind: rowLine, file: fi, hunk: hi, line: li, to: len(text)}
-				if starts := breaks(text, textWidth); len(starts) == 1 {
+				if starts := breaks(text, textWidth, maxLineRows); len(starts) == 1 {
 					add(r)
 				} else {
 					for i, from := range starts {

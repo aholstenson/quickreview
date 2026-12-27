@@ -1197,3 +1197,19 @@ func TestNewCommentHasID(t *testing.T) {
 		t.Errorf("got %q and %q", a, b)
 	}
 }
+
+// TestVeryLongLine opens a file with one line of 1 MB, as minified code has.
+func TestVeryLongLine(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.write("app.min.js", "var x;\n"+strings.Repeat("a=b(1);", 1000000/7)+"\n")
+	start := time.Now()
+	a.send(tea.FocusMsg{})
+	a.want("app.min.js", "This line is too long to show in full.")
+	a.keys("/")
+	a.typed("zz")
+	a.keys("esc")
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("the file needed %v", d)
+	}
+}

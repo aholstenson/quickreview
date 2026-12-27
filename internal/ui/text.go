@@ -78,14 +78,15 @@ func cleanSpans(spans []highlight.Span) []highlight.Span {
 	return out
 }
 
-// breaks returns the byte offsets where the rows of a long line start.
-func breaks(s string, width int) []int {
+// breaks returns the byte offsets where the rows of a long line start. It stops
+// after the start of the row with the index limit.
+func breaks(s string, width, limit int) []int {
 	out := []int{0}
 	if len(s) <= width {
 		return out
 	}
 	col := 0
-	for i := 0; i < len(s); {
+	for i := 0; i < len(s) && len(out) <= limit; {
 		cluster, w := nextCluster(s[i:])
 		if col+w > width {
 			out = append(out, i)

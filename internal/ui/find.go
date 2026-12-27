@@ -460,6 +460,9 @@ func (m *Model) drawFind(c *canvas, area rect, p panel) {
 // text from byte `from` to byte `to` is on the canvas at x.
 func (m *Model) markText(c *canvas, x, y, maxX int, text string, from, to int, f finder, strong bool) {
 	t := m.theme
+	// A long line has many rows, and each row needs only its own part. The same
+	// letter can have a different length in the other case.
+	text = text[:min(len(text), to+len(f.text)*utf8.UTFMax)]
 	for start, end := f.next(text, 0); start >= 0 && start < to; start, end = f.next(text, end) {
 		a, b := max(start, from), min(end, to)
 		if a >= b {

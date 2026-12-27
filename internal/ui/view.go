@@ -280,6 +280,9 @@ func (m *Model) drawLine(c *canvas, line rect, r *row, selected bool) {
 	if spans := f.lineSpans(r.hunk, r.line); spans != nil {
 		at := 0
 		for _, s := range spans {
+			if at >= r.to {
+				break
+			}
 			from, to := max(r.from-at, 0), min(r.to-at, len(s.Text))
 			at += len(s.Text)
 			if from < to {

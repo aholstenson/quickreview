@@ -172,8 +172,8 @@ type commitMsg struct {
 }
 
 type highlightMsg struct {
-	file               *docFile
-	oldLines, newLines [][]highlight.Span
+	file  *docFile
+	spans [][][]highlight.Span
 }
 
 type toastDoneMsg struct{ id int }
@@ -285,7 +285,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case commitMsg:
 		return m.commitLoaded(msg)
 	case highlightMsg:
-		msg.file.setHighlight(msg.oldLines, msg.newLines)
+		msg.file.spans = msg.spans
 		return nil
 	case toastDoneMsg:
 		if m.toast.id == msg.id {
@@ -569,18 +569,18 @@ func (m *Model) askHighlight() tea.Cmd {
 		f.highlightAsked = true
 		ctx, repo, oldRev, newRev := m.ctx, m.repo, m.doc.oldRev, m.doc.newRev
 		cmds = append(cmds, func() tea.Msg {
-			msg := highlightMsg{file: f}
+			var oldLines, newLines [][]highlight.Span
 			if f.Status != diff.StatusAdded {
 				if text, ok := repo.Content(ctx, oldRev, f.OldPath); ok {
-					msg.oldLines = highlight.Lines(f.OldPath, text)
+					oldLines = highlight.Lines(f.OldPath, text)
 				}
 			}
 			if f.Status != diff.StatusDeleted {
 				if text, ok := repo.Content(ctx, newRev, f.Path); ok {
-					msg.newLines = highlight.Lines(f.Path, text)
+					newLines = highlight.Lines(f.Path, text)
 				}
 			}
-			return msg
+			return highlightMsg{file: f, spans: f.lineColors(oldLines, newLines)}
 		})
 	}
 	return tea.Batch(cmds...)
