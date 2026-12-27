@@ -56,15 +56,11 @@ func treeHeight(files []diff.File) int {
 
 // drawColumn draws the three lists in a column.
 func (m *Model) drawColumn(c *canvas, area rect) {
-	c.fill(area, m.theme.panel)
 	lists := [][]sideRow{m.listRows(panelFiles, true), m.listRows(panelCommits, true), m.listRows(panelComments, true)}
 	heights := m.listHeights(area)
 	y := area.y
 	for i, rows := range lists {
 		p := panel(i)
-		if i > 0 {
-			c.fill(rect{area.x, y - 1, area.w, 1}, m.theme.bg)
-		}
 		m.drawHeading(c, rect{area.x, y, area.w, 1}, p)
 		m.drawList(c, rect{area.x, y + 1, area.w, heights[i]}, p, rows, 1)
 		y += heights[i] + 2
@@ -404,10 +400,8 @@ func (m *Model) commentRows(tree bool, visible []int) []sideRow {
 // drawTopPanel draws one list with tabs above it.
 func (m *Model) drawTopPanel(c *canvas, area rect) {
 	t := m.theme
-	c.fill(area, t.panel)
 	x, y := area.x+2, area.y
 	c.fill(rect{area.x, y, area.w, 1}, t.heading)
-	c.fill(rect{area.x, area.y + area.h - 1, area.w, 1}, t.bg)
 	counts := []int{len(m.doc.files), len(m.snap.Commits), m.store.Data.Open()}
 	titles, long := make([]string, len(counts)), make([]string, len(counts))
 	width, gap := 0, 4
@@ -432,7 +426,7 @@ func (m *Model) drawTopPanel(c *canvas, area rect) {
 		if p == m.sideTab {
 			// The tab of the list on the screen has the background of the list.
 			color = t.text
-			bg := t.panel
+			bg := t.bg
 			if m.focus == p {
 				bg = t.active
 			}

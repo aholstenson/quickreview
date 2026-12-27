@@ -48,7 +48,7 @@ func (m *Model) styleEditor() {
 	if m.draft == nil {
 		return
 	}
-	base := lipgloss.NewStyle().Foreground(m.theme.text.color()).Background(m.theme.panel.color())
+	base := lipgloss.NewStyle().Foreground(m.theme.text.color()).Background(m.theme.field.color())
 	state := textarea.StyleState{
 		Base: base, Text: base, CursorLine: base, EndOfBuffer: base, Prompt: base,
 		Placeholder: base.Foreground(m.theme.faint.color()),

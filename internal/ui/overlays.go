@@ -311,7 +311,7 @@ func (m *Model) openPicker(msg branchesMsg) tea.Cmd {
 	input.Prompt = ""
 	input.Placeholder = "Type a branch, tag or commit"
 	input.SetWidth(48)
-	base := lipgloss.NewStyle().Foreground(m.theme.text.color()).Background(m.theme.panel.color())
+	base := lipgloss.NewStyle().Foreground(m.theme.text.color()).Background(m.theme.field.color())
 	s := input.Styles()
 	s.Focused.Text, s.Focused.Prompt = base, base
 	s.Focused.Placeholder = base.Foreground(m.theme.faint.color())
@@ -408,7 +408,7 @@ func (m *Model) drawPicker(c *canvas) {
 	m.onClick(box, func() tea.Cmd { return nil })
 	c.put(box.x+3, box.y+1, box.x+w, "Compare with", t.text, true)
 	c.right(box.x+w-3, box.y+1, "enter select   esc close", t.soft, false)
-	c.fill(rect{box.x + 2, box.y + 3, w - 4, 1}, t.panel)
+	c.fill(rect{box.x + 2, box.y + 3, w - 4, 1}, t.field)
 	field := w - 6
 	text := ansi.Truncate(m.picker.input.View(), field, "")
 	c.block(box.x+3, box.y+3, ansi.StringWidth(text), text)

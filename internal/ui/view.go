@@ -388,7 +388,7 @@ func (m *Model) drawEditor(c *canvas, line rect, r *row) {
 			x += 4
 		}
 	default:
-		c.fill(area, t.panel)
+		c.fill(area, t.field)
 		lines := strings.Split(m.editor.View(), "\n")
 		if i := r.sub - 1; i < len(lines) {
 			w := m.editor.Width()
