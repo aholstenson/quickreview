@@ -518,6 +518,25 @@ func (r *Repo) loadUnborn(ctx context.Context, s *Snapshot, all refs, tree workT
 	return s, nil
 }
 
+// CommittedDiff reads the Committed files of a snapshot again.
+func (r *Repo) CommittedDiff(ctx context.Context, s *Snapshot) ([]diff.File, error) {
+	return r.diff(ctx, nil, s.MergeBase, s.Head)
+}
+
+// WorkDiff reads the Work files of a snapshot again. The working tree can be
+// newer than the snapshot.
+func (r *Repo) WorkDiff(ctx context.Context, s *Snapshot) ([]diff.File, error) {
+	tree := r.workTree(ctx)
+	if tree.err != nil {
+		return nil, tree.err
+	}
+	index, cleanup := r.indexWithUntracked(ctx, tree.untracked)
+	defer cleanup()
+	files, err := r.diff(ctx, index, s.Head)
+	diff.MarkAll(files)
+	return files, err
+}
+
 // Parent returns the revision that a commit is compared with.
 func (r *Repo) Parent(c Commit) string {
 	if c.Parent == "" {

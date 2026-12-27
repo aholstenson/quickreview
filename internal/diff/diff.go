@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 )
 
 // Kind tells how a line changed.
@@ -88,6 +89,18 @@ func (f *File) Stats() (added, removed, uncommitted int) {
 		}
 	}
 	return added, removed, uncommitted
+}
+
+// WithoutLines returns the files without their hunks. It copies the paths,
+// because they can keep the text of the complete diff in memory.
+func WithoutLines(files []File) []File {
+	out := make([]File, len(files))
+	for i, f := range files {
+		f.Path, f.OldPath = strings.Clone(f.Path), strings.Clone(f.OldPath)
+		f.Hunks = nil
+		out[i] = f
+	}
+	return out
 }
 
 // Fingerprint identifies the change in this file. It stays the same when only

@@ -1348,7 +1348,7 @@ func (a *app) outline(detail git.Detail) outlineMsg {
 	if detail == git.DetailCommits {
 		s.All, s.Work = nil, nil
 	}
-	return outlineMsg{snap: &s, docs: newDocuments(&s), store: a.store}
+	return outlineMsg{snap: &s, docs: newDocuments(&s, keepParts{lines: smallPart}), store: a.store}
 }
 
 func TestOutlineKeepsPlaces(t *testing.T) {
@@ -1704,4 +1704,108 @@ func TestRowsStaySmall(t *testing.T) {
 	if n := unsafe.Sizeof(diff.Line{}); n > 32 {
 		t.Errorf("a line has %d bytes", n)
 	}
+}
+
+// TestLargePartsLoadOnDemand uses a limit of zero lines, so that no part stays
+// in memory.
+func TestLargePartsLoadOnDemand(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.smallPart = 0
+	a.send(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	if a.docs.committed != nil || a.docs.work != nil || a.snap.Committed != nil || a.snap.Work[0].Hunks != nil {
+		t.Fatal("the parts are in memory")
+	}
+	a.want("Uncommitted, 2 files", "● uncommitted shown", retryLine)
+	a.goTo("Retry-After")
+	a.keys("u")
+	a.want("○ uncommitted hidden", "3 files")
+	a.wantNot(retryLine, "limits.md")
+	if a.docs.committed == nil {
+		t.Error("the part is not in memory after its load")
+	}
+	a.keys("u")
+	a.want("● uncommitted shown", retryLine)
+	a.keys("2", "g", "j")
+	a.want("uncommitted   2 files", "limits.md", retryLine)
+
+	// A load keeps the part on the screen, so that it does not flicker.
+	a.write("docs/limits.md", "# Limits\n\nMore text.\n")
+	msg := a.load()()
+	a.send(msg)
+	if a.docs.work == nil || a.partLoading {
+		t.Error("the part on the screen needs a second load")
+	}
+	a.want("More text.")
+	a.keys("4")
+	a.comment("Say more")
+	a.want("Say more")
+}
+
+func TestPartsWithFastKeys(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	reset := func() {
+		a.scope, a.hideUncommitted = scope{}, false
+		a.smallPart = 0
+		a.send(a.load()())
+		a.run(a.showScope())
+	}
+	press := func(k rune) tea.Cmd {
+		_, cmd := a.Update(tea.KeyPressMsg{Code: k, Text: string(k)})
+		return cmd
+	}
+
+	// Hide and show again before git is ready: the selection must stay.
+	reset()
+	load := press('u')
+	press('u')
+	a.goTo("Retry-After")
+	a.keys("v")
+	a.run(load)
+	if a.selection == nil || a.doc != a.docs.all {
+		t.Error("the late part changed the screen")
+	}
+	a.keys("esc")
+
+	// Hide, then select the uncommitted changes before git is ready.
+	reset()
+	load = press('u')
+	press('u')
+	a.scope = scope{work: true}
+	a.run(a.showScope())
+	a.run(load)
+	if a.doc != a.docs.work || a.docs.work == nil || a.partLoading {
+		t.Error("the uncommitted changes are not on the screen")
+	}
+
+	// The branch changes before git is ready.
+	reset()
+	load = press('u')
+	a.git("commit", "-q", "-a", "-m", "One more")
+	a.smallPart = 0
+	a.send(readBranch(a.ctx, a.repo, "", keepParts{}, nil))
+	a.run(load)
+	a.want("One more", "○ uncommitted hidden", retryLine)
+	if a.doc != a.docs.committed || a.doc.at != a.snap.Head {
+		t.Error("the committed changes are from the old commit")
+	}
+
+	// git cannot read the part.
+	reset()
+	press('u')
+	a.partLoading = false
+	a.send(partMsg{snap: a.snap, err: errors.New("the disk is gone")})
+	a.want("the disk is gone", "● uncommitted shown")
+}
+
+func TestPartsAfterCommittingAll(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.smallPart = 0
+	a.keys("u")
+	a.git("add", "-A")
+	a.git("commit", "-q", "-m", "All of it")
+	a.send(tea.FocusMsg{})
+	a.want("nothing uncommitted", "All of it", retryLine, "4 files")
 }

@@ -129,20 +129,63 @@ func (f *docFile) shown(hunk, line, limit int) string {
 }
 
 // documents are the parts of the branch that the user can put on the screen
-// without git.
+// without git. committed and work are nil when they are too large to keep.
 type documents struct{ all, committed, work *document }
 
-func newDocuments(s *git.Snapshot) documents {
+// keepParts tells which parts stay in memory after a load.
+type keepParts struct {
+	// committed and work are true for a part that is on the screen.
+	committed, work bool
+	// lines is the largest size of a part that stays when it is not on the
+	// screen.
+	lines int
+}
+
+// smallPart is the default for keepParts.lines. Most branches are smaller.
+const smallPart = 20000
+
+func (k keepParts) fits(files []diff.File) bool {
+	n := 0
+	for i := range files {
+		for _, h := range files[i].Hunks {
+			n += len(h.Lines)
+		}
+	}
+	return n <= k.lines
+}
+
+// newDocuments prepares the parts, and removes from the snapshot the lines that
+// only the parts need.
+func newDocuments(s *git.Snapshot, keep keepParts) documents {
 	var d documents
 	d.all = newDocument(s.All, s.MergeBase, git.WorkTree, nil)
 	d.all.whole = true
-	d.committed = newDocument(s.Committed, s.MergeBase, s.Head, nil)
-	d.committed.at = s.Head
-	d.work = newDocument(s.Work, s.Head, git.WorkTree, nil)
-	d.work.at = s.Head
-	for _, doc := range []*document{d.all, d.committed, d.work} {
-		doc.partial = s.Detail != git.DetailFull
+	// Without uncommitted changes, the committed part has the same lines as the
+	// complete diff.
+	if keep.committed || len(s.Work) == 0 || keep.fits(s.Committed) {
+		d.committed = committedDocument(s, s.Committed)
 	}
+	if keep.work || keep.fits(s.Work) {
+		d.work = workDocument(s, s.Work)
+	}
+	for _, doc := range []*document{d.all, d.committed, d.work} {
+		if doc != nil {
+			doc.partial = s.Detail != git.DetailFull
+		}
+	}
+	s.Committed, s.Work = nil, diff.WithoutLines(s.Work)
+	return d
+}
+
+func committedDocument(s *git.Snapshot, files []diff.File) *document {
+	d := newDocument(files, s.MergeBase, s.Head, nil)
+	d.at = s.Head
+	return d
+}
+
+func workDocument(s *git.Snapshot, files []diff.File) *document {
+	d := newDocument(files, s.Head, git.WorkTree, nil)
+	d.at = s.Head
 	return d
 }
 

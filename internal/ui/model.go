@@ -86,7 +86,11 @@ type Model struct {
 	scope           scope
 	doc             *document
 	docs            documents
-	commitDocs      map[string]*document
+	// partLoading is true while git reads a part that is not in docs.
+	partLoading bool
+	// smallPart is the size of a part that is always in docs.
+	smallPart  int
+	commitDocs map[string]*document
 	// commitLoading is the commit that git reads now. Only one load runs at a
 	// time, because the user can go through many commits quickly.
 	commitLoading string
@@ -147,7 +151,7 @@ func New(ctx context.Context, repo *git.Repo, opts Options) *Model {
 		ctx: ctx, repo: repo, opts: opts, settings: opts.Settings,
 		theme: &darkTheme, now: time.Now, loading: true,
 		commitDocs: map[string]*document{}, folded: map[string]bool{},
-		focus: panelDiff,
+		focus: panelDiff, smallPart: smallPart,
 		after: func(d time.Duration, msg tea.Msg) tea.Cmd {
 			return tea.Tick(d, func(time.Time) tea.Msg { return msg })
 		},
@@ -199,15 +203,16 @@ func (m *Model) Init() tea.Cmd {
 func (m *Model) load() tea.Cmd {
 	m.loading = true
 	ctx, repo, base := m.ctx, m.repo, m.opts.Base
+	keep := keepParts{committed: m.hideUncommitted, work: m.scope.work, lines: m.smallPart}
 	if m.snap != nil {
-		return func() tea.Msg { return readBranch(ctx, repo, base, nil) }
+		return func() tea.Msg { return readBranch(ctx, repo, base, keep, nil) }
 	}
 	return func() tea.Msg {
 		// The buffer has room for all messages, so that the load can always
 		// end.
 		steps := make(chan tea.Msg, 8)
 		go func() {
-			steps <- readBranch(ctx, repo, base, func(o outlineMsg) { steps <- o })
+			steps <- readBranch(ctx, repo, base, keep, func(o outlineMsg) { steps <- o })
 		}()
 		var next tea.Cmd
 		next = func() tea.Msg {
@@ -233,7 +238,7 @@ type outlineMsg struct {
 
 // readBranch loads the branch. When outline is not nil, it gets the first parts
 // before the load ends.
-func readBranch(ctx context.Context, repo *git.Repo, from string, outline func(outlineMsg)) loadedMsg {
+func readBranch(ctx context.Context, repo *git.Repo, from string, keep keepParts, outline func(outlineMsg)) loadedMsg {
 	var msg loadedMsg
 	base := from
 	branch, detached, err := repo.CurrentBranch(ctx)
@@ -248,7 +253,7 @@ func readBranch(ctx context.Context, repo *git.Repo, from string, outline func(o
 	var show func(*git.Snapshot)
 	if outline != nil && msg.store != nil {
 		store := msg.store
-		show = func(s *git.Snapshot) { outline(outlineMsg{snap: s, docs: newDocuments(s), store: store}) }
+		show = func(s *git.Snapshot) { outline(outlineMsg{snap: s, docs: newDocuments(s, keep), store: store}) }
 	}
 	msg.snap, msg.err = repo.LoadWithOutline(ctx, base, show)
 	if msg.err != nil && from == "" && base != "" {
@@ -265,7 +270,7 @@ func readBranch(ctx context.Context, repo *git.Repo, from string, outline func(o
 			return msg
 		}
 	}
-	msg.docs = newDocuments(msg.snap)
+	msg.docs = newDocuments(msg.snap, keep)
 	msg.anchored = review.Reanchor(msg.store.Data.Comments, source(ctx, repo, msg.snap, msg.store.Data.Comments))
 	go warmLanguages(msg.anchored)
 	return msg
@@ -384,6 +389,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.loaded(msg)
 	case commitMsg:
 		return m.commitLoaded(msg)
+	case partMsg:
+		return m.partLoaded(msg)
 	case highlightMsg:
 		msg.file.spans = msg.spans
 		return nil
@@ -526,13 +533,76 @@ func (m *Model) showScope() tea.Cmd {
 		}
 		m.setDocument(doc)
 	case m.scope.work:
+		if m.docs.work == nil {
+			return m.loadPart(true)
+		}
 		m.setDocument(m.docs.work)
 	case m.hideUncommitted:
+		if m.docs.committed == nil {
+			return m.loadPart(false)
+		}
 		m.setDocument(m.docs.committed)
 	default:
 		m.setDocument(m.docs.all)
 	}
 	return nil
+}
+
+// partMsg has a part of the branch that was too large to keep.
+type partMsg struct {
+	snap *git.Snapshot
+	work bool
+	doc  *document
+	err  error
+}
+
+// loadPart reads the uncommitted or the committed changes. The diff on the
+// screen stays until they are there.
+func (m *Model) loadPart(work bool) tea.Cmd {
+	if m.partLoading {
+		// The end of the current load starts the next load.
+		return nil
+	}
+	m.partLoading = true
+	ctx, repo, s := m.ctx, m.repo, m.snap
+	return func() tea.Msg {
+		msg := partMsg{snap: s, work: work}
+		var files []diff.File
+		if work {
+			if files, msg.err = repo.WorkDiff(ctx, s); msg.err == nil {
+				msg.doc = workDocument(s, files)
+			}
+		} else if files, msg.err = repo.CommittedDiff(ctx, s); msg.err == nil {
+			msg.doc = committedDocument(s, files)
+		}
+		return msg
+	}
+}
+
+func (m *Model) partLoaded(msg partMsg) tea.Cmd {
+	m.partLoading = false
+	var cmd tea.Cmd
+	switch {
+	case msg.snap != m.snap:
+		// The branch changed while git was busy.
+	case msg.err != nil:
+		cmd = m.fail(msg.err)
+		if m.scope.work == msg.work {
+			m.scope.work, m.hideUncommitted = false, false
+			return tea.Batch(cmd, m.showScope())
+		}
+	case msg.work:
+		m.docs.work = msg.doc
+	default:
+		m.docs.committed = msg.doc
+	}
+	waits := m.scope.work && m.docs.work != m.doc ||
+		m.scope == scope{} && m.hideUncommitted && m.docs.committed != m.doc
+	if m.snap == nil || !waits {
+		// The user went to different changes while git was busy.
+		return cmd
+	}
+	return tea.Batch(cmd, m.showScope())
 }
 
 // maxCommitDocs is the number of commits that stay in memory.
