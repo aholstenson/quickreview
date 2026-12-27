@@ -60,6 +60,37 @@ func TestHideWhitespace(t *testing.T) {
 	a.want("package server")
 }
 
+// TestColorsHaveTheTextOfTheLine is important because the screen shows the text
+// of the colored parts.
+func TestColorsHaveTheTextOfTheLine(t *testing.T) {
+	t.Parallel()
+	a := newSpaceApp(t)
+	f := a.doc.files[a.doc.byPath["internal/server/middleware.go"]]
+	for _, hide := range []bool{true, false, true} {
+		f = f.arranged(hide, nil)
+		colored := 0
+		for h := range f.Hunks {
+			for i, l := range f.Hunks[h].Lines {
+				spans := f.lineSpans(h, i)
+				if spans == nil {
+					continue
+				}
+				colored++
+				text := ""
+				for _, s := range spans {
+					text += s.Text
+				}
+				if want := clean(l.Text); text != want {
+					t.Errorf("hide %t: the line %c%q has the text %q", hide, l.Kind, want, text)
+				}
+			}
+		}
+		if colored == 0 {
+			t.Errorf("hide %t: there are no colors", hide)
+		}
+	}
+}
+
 func TestHideWhitespaceInOtherScopes(t *testing.T) {
 	t.Parallel()
 	a := newSpaceApp(t)

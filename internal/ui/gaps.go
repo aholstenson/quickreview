@@ -70,8 +70,9 @@ func (f *docFile) moveColors(to *diff.File) [][][]highlight.Span {
 		for i, l := range f.Hunks[h].Lines {
 			known[key{l.Old, l.New}] = f.spans[h][i]
 			if l.Kind == diff.Context {
-				// These are for a line that is not context in the result.
-				known[key{l.Old, 0}], known[key{0, l.New}] = f.spans[h][i], f.spans[h][i]
+				// The line can be an added line in the result. The removed line can
+				// have different text, so it gets no colors.
+				known[key{0, l.New}] = f.spans[h][i]
 			}
 		}
 	}
