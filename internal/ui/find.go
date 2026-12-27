@@ -341,7 +341,7 @@ func (m *Model) cursorPos() linePos {
 		return linePos{-1, -1, -1}
 	}
 	r := &m.rows.rows[m.cursor]
-	return linePos{r.file, r.hunk, r.line}
+	return r.pos()
 }
 
 // moveMatch moves to the next or the previous line with the search text. After
@@ -373,7 +373,7 @@ func (m *Model) showMatch(at linePos) {
 		m.rebuild()
 	}
 	for i := m.rows.fileRow[at.file]; i < len(m.rows.rows); i++ {
-		if r := &m.rows.rows[i]; r.kind == rowLine && r.hunk == at.hunk && r.line == at.line {
+		if r := &m.rows.rows[i]; r.kind == rowLine && r.pos() == at {
 			m.moveTo(i)
 			return
 		}

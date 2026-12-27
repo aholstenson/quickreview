@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"runtime"
 	"strings"
 	"sync"
@@ -19,6 +20,10 @@ const largeFile = 1500
 
 // maxLineRows is the number of rows that one very long line can use.
 const maxLineRows = 20
+
+// maxLineBytes is enough text for maxLineRows, for each column of the screen.
+// One column can need more than one byte.
+const maxLineBytes = maxLineRows * 16
 
 // document is the set of changes on the screen: the branch, the uncommitted
 // work or one commit.
@@ -43,10 +48,10 @@ type docFile struct {
 	*diff.File
 	added, removed, uncommitted int
 	fingerprint                 string
-	// texts has the lines as the screen shows them, by hunk and line.
-	texts [][]string
-	// headers has the text of the hunk headers.
-	headers []string
+	// mixedEndings is true when only some lines end with a carriage return.
+	mixedEndings bool
+	// longest is the length of the longest line on the screen, in bytes.
+	longest int
 
 	highlightAsked bool
 	// spans has the colored parts by hunk and line. A line is nil until its
@@ -77,7 +82,7 @@ func newDocument(files []diff.File, oldRev, newRev string, commit *git.Commit) *
 }
 
 func newDocFile(file *diff.File) *docFile {
-	f := &docFile{File: file, texts: make([][]string, len(file.Hunks)), headers: make([]string, len(file.Hunks))}
+	f := &docFile{File: file}
 	f.added, f.removed, f.uncommitted = f.Stats()
 	f.fingerprint = f.Fingerprint()
 	crlf, lf := false, false
@@ -90,21 +95,37 @@ func newDocFile(file *diff.File) *docFile {
 			}
 		}
 	}
-	// Show the carriage returns when only some lines have them.
-	mixedEndings := crlf && lf
+	f.mixedEndings = crlf && lf
 	for hi := range f.Hunks {
-		h := &f.Hunks[hi]
-		f.headers[hi] = h.Header() + "  " + clean(h.Section)
-		f.texts[hi] = make([]string, len(h.Lines))
-		for li := range h.Lines {
-			text := h.Lines[li].Text
-			if !mixedEndings {
-				text = strings.TrimSuffix(text, "\r")
-			}
-			f.texts[hi][li] = clean(text)
+		for li := range f.Hunks[hi].Lines {
+			f.longest = max(f.longest, cleanLen(f.lineText(hi, li)))
 		}
 	}
 	return f
+}
+
+// lineText returns the text of a line without its ending. It keeps the carriage
+// returns when only some lines have them.
+func (f *docFile) lineText(hunk, line int) string {
+	text := f.Hunks[hunk].Lines[line].Text
+	if !f.mixedEndings {
+		text = strings.TrimSuffix(text, "\r")
+	}
+	return text
+}
+
+// shown returns the text of a line as the screen shows it. There are too many
+// lines to keep this text for all of them. The result has at least the first
+// limit bytes, or the complete text.
+func (f *docFile) shown(hunk, line, limit int) string {
+	text := f.lineText(hunk, line)
+	// The text on the screen is never shorter than the text in the file. The
+	// extra bytes keep the last letter complete.
+	const extra = 64
+	if len(text)-extra > limit {
+		text = text[:limit+extra]
+	}
+	return clean(text)
 }
 
 // documents are the parts of the branch that the user can put on the screen
@@ -132,9 +153,9 @@ func (f *docFile) lineColors(oldLines, newLines [][]highlight.Span) [][][]highli
 	for h := range f.Hunks {
 		out[h] = make([][]highlight.Span, len(f.Hunks[h].Lines))
 		for i, l := range f.Hunks[h].Lines {
-			lines, n := newLines, l.New
+			lines, n := newLines, int(l.New)
 			if l.Kind == diff.Removed {
-				lines, n = oldLines, l.Old
+				lines, n = oldLines, int(l.Old)
 			}
 			if n < 1 || n > len(lines) {
 				continue
@@ -176,17 +197,40 @@ const (
 )
 
 // row is one line of the scrolling diff. Long lines and comments use more than
-// one row, and sub is the index of the row in that item.
+// one row, and sub is the index of the row in that item. The other data is in
+// rowExtra, because most rows are lines and do not need it.
 type row struct {
-	kind             rowKind
-	file, hunk, line int
-	sub              int
-	// from and to select the part of a long line.
-	from, to int
-	text     string
-	note     string
-	soft     bool
+	file, hunk, line int32
+	sub              int32
+	// from and to select the part of a long line. to can be after the end.
+	from, to int32
+	kind     rowKind
+	extra    *rowExtra
 }
+
+type rowExtra struct {
+	text string
+	// note is the ID of the comment.
+	note string
+	soft bool
+}
+
+// text returns the text of a row that is not from a file.
+func (r *row) text() string {
+	if r.extra == nil {
+		return ""
+	}
+	return r.extra.text
+}
+
+func (r *row) note() string {
+	if r.extra == nil {
+		return ""
+	}
+	return r.extra.note
+}
+
+func (r *row) pos() linePos { return linePos{int(r.file), int(r.hunk), int(r.line)} }
 
 // stop is true for rows where the cursor can stay.
 func (r *row) stop() bool {
@@ -194,7 +238,7 @@ func (r *row) stop() bool {
 }
 
 func (r *row) sameItem(o *row) bool {
-	return r.kind == o.kind && r.file == o.file && r.hunk == o.hunk && r.line == o.line && r.note == o.note
+	return r.kind == o.kind && r.file == o.file && r.hunk == o.hunk && r.line == o.line && r.note() == o.note()
 }
 
 type linePos struct{ file, hunk, line int }
@@ -280,17 +324,17 @@ func buildRows(d *document, o rowOptions) *rowSet {
 			width -= keycapRoom
 		}
 		for _, c := range notes[at] {
-			r := row{kind: rowNote, file: at.file, hunk: at.hunk, line: at.line, note: c.ID}
+			r := row{kind: rowNote, file: int32(at.file), hunk: int32(at.hunk), line: int32(at.line), extra: &rowExtra{note: c.ID}}
 			if o.draft != nil && c.ID == o.draft.ID {
 				r.kind = rowEditor
 				for i := range o.editorRows {
-					r.sub = i
+					r.sub = int32(i)
 					add(r)
 				}
 				continue
 			}
 			for i, l := range noteLines(c, min(width, 100)) {
-				r.sub, r.text, r.soft = i, l.text, l.soft
+				r.sub, r.extra = int32(i), &rowExtra{text: l.text, note: c.ID, soft: l.soft}
 				add(r)
 			}
 		}
@@ -299,13 +343,13 @@ func buildRows(d *document, o rowOptions) *rowSet {
 	if c := d.commit; c != nil {
 		add(row{kind: rowGap})
 		for _, l := range wrapText(c.Subject, o.width-4-keycapRoom) {
-			add(row{kind: rowTitle, text: l})
+			add(row{kind: rowTitle, extra: &rowExtra{text: l}})
 		}
 		add(row{kind: rowText, sub: 1})
 		if c.Body != "" {
 			add(row{kind: rowGap})
 			for _, l := range wrapText(c.Body, min(o.width-4-keycapRoom, 100)) {
-				add(row{kind: rowText, text: l})
+				add(row{kind: rowText, extra: &rowExtra{text: l}})
 			}
 		}
 		add(row{kind: rowGap})
@@ -317,17 +361,17 @@ func buildRows(d *document, o rowOptions) *rowSet {
 	}
 	for fi, f := range d.files {
 		if fi > 0 {
-			add(row{kind: rowGap, file: fi - 1})
+			add(row{kind: rowGap, file: int32(fi - 1)})
 		}
 		rs.fileRow = append(rs.fileRow, len(rs.rows))
-		add(row{kind: rowFile, file: fi, hunk: -1, line: -1})
+		add(row{kind: rowFile, file: int32(fi), hunk: -1, line: -1})
 		if d.partial {
 			continue
 		}
 		addNotes(linePos{fi, -1, -1})
 		folded := isFolded[fi]
 		for _, n := range fileNotices(f, folded) {
-			add(row{kind: rowNotice, file: fi, text: n})
+			add(row{kind: rowNotice, file: int32(fi), extra: &rowExtra{text: n}})
 		}
 		if folded && !noted[fi] {
 			continue
@@ -344,25 +388,24 @@ func buildRows(d *document, o rowOptions) *rowSet {
 		for hi := range f.Hunks {
 			h := &f.Hunks[hi]
 			if hi > 0 {
-				add(row{kind: rowGap, file: fi})
+				add(row{kind: rowGap, file: int32(fi)})
 			}
-			add(row{kind: rowHunk, file: fi, hunk: hi, text: f.headers[hi]})
+			add(row{kind: rowHunk, file: int32(fi), hunk: int32(hi)})
 			for li := range h.Lines {
-				text := f.texts[hi][li]
-				r := row{kind: rowLine, file: fi, hunk: hi, line: li, to: len(text)}
-				if len(text) <= textWidth {
+				r := row{kind: rowLine, file: int32(fi), hunk: int32(hi), line: int32(li), to: math.MaxInt32}
+				if f.longest <= textWidth || len(h.Lines[li].Text) <= textWidth && cleanLen(f.lineText(hi, li)) <= textWidth {
 					add(r)
-				} else if starts := breaks(text, textWidth, maxLineRows); len(starts) == 1 {
+				} else if starts := breaks(f.shown(hi, li, maxLineBytes*textWidth), textWidth, maxLineRows); len(starts) == 1 {
 					add(r)
 				} else {
 					for i, from := range starts {
 						if i == maxLineRows {
-							add(row{kind: rowNotice, file: fi, text: "This line is too long to show in full."})
+							add(row{kind: rowNotice, file: int32(fi), extra: &rowExtra{text: "This line is too long to show in full."}})
 							break
 						}
-						r.sub, r.from, r.to = i, from, len(text)
+						r.sub, r.from, r.to = int32(i), int32(from), math.MaxInt32
 						if i+1 < len(starts) {
-							r.to = starts[i+1]
+							r.to = int32(starts[i+1])
 						}
 						add(r)
 					}
@@ -422,9 +465,9 @@ func (rs *rowSet) place(d *document, c *review.Comment, o rowOptions, sides map[
 	inside := false
 	for hi := range f.Hunks {
 		for li, l := range f.Hunks[hi].Lines {
-			n := l.New
+			n := int(l.New)
 			if c.Side == review.Old {
-				n = l.Old
+				n = int(l.Old)
 			}
 			pos := linePos{fi, hi, li}
 			if !exact {

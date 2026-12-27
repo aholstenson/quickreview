@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -185,27 +186,31 @@ func (m *Model) drawDiff(c *canvas, area rect) {
 		r := &m.rows.rows[i]
 		line := rect{area.x, area.y + y, area.w, 1}
 		current := m.focus == panelDiff && m.mode != modeEdit && m.itemStart(i) == m.cursor
-		if y == 0 && r.file < len(m.rows.fileRow) && r.file >= 0 && i > m.rows.fileRow[r.file] {
+		if y == 0 && int(r.file) < len(m.rows.fileRow) && r.file >= 0 && i > m.rows.fileRow[r.file] {
 			// The header of the file stays at the top of the screen.
-			m.drawFileHeader(c, line, r.file, false)
+			m.drawFileHeader(c, line, int(r.file), false)
 			continue
 		}
 		switch r.kind {
 		case rowTitle:
-			c.put(line.x+2, line.y, line.x+line.w, r.text, t.text, true)
+			c.put(line.x+2, line.y, line.x+line.w, r.text(), t.text, true)
 		case rowText:
-			text := r.text
+			text := r.text()
 			if r.sub == 1 {
 				k := m.doc.commit
 				text = k.Short + "   " + clean(k.Author) + "   " + ago(k.Time, m.now())
 			}
 			c.put(line.x+2, line.y, line.x+line.w, text, t.soft, false)
 		case rowFile:
-			m.drawFileHeader(c, line, r.file, current)
-		case rowNotice, rowHunk:
-			c.put(line.x+gutter, line.y, line.x+line.w-1, r.text, t.faint, false)
+			m.drawFileHeader(c, line, int(r.file), current)
+		case rowNotice:
+			c.put(line.x+gutter, line.y, line.x+line.w-1, r.text(), t.faint, false)
+		case rowHunk:
+			h := &m.doc.files[r.file].Hunks[r.hunk]
+			c.put(line.x+gutter, line.y, line.x+line.w-1, h.Header()+"  "+clean(h.Section), t.faint, false)
 		case rowLine:
-			selected := r.file == selFile && r.hunk == selHunk && r.line >= selFirst && r.line <= selLast &&
+			at := r.pos()
+			selected := at.file == selFile && at.hunk == selHunk && at.line >= selFirst && at.line <= selLast &&
 				(m.focus == panelDiff || m.mode == modeEdit)
 			m.drawLine(c, line, r, selected)
 		case rowNote:
@@ -275,10 +280,11 @@ func (m *Model) drawFileHeader(c *canvas, line rect, file int, current bool) {
 
 func (m *Model) drawLine(c *canvas, line rect, r *row, selected bool) {
 	t := m.theme
-	f := m.doc.files[r.file]
-	l := &f.Hunks[r.hunk].Lines[r.line]
+	pos, first, last := r.pos(), int(r.from), int(r.to)
+	f := m.doc.files[pos.file]
+	l := &f.Hunks[pos.hunk].Lines[pos.line]
 	c.fill(line, t.line(l.Kind, selected))
-	if m.rows.marked[linePos{r.file, r.hunk, r.line}] {
+	if m.rows.marked[pos] {
 		c.put(line.x, line.y, c.w, "▎", t.pink, false)
 	}
 	uncommitted := l.Uncommitted
@@ -300,31 +306,32 @@ func (m *Model) drawLine(c *canvas, line rect, r *row, selected bool) {
 		}
 	}
 	x, end := line.x+gutter, line.x+line.w-1
-	if spans := f.lineSpans(r.hunk, r.line); spans != nil {
+	if spans := f.lineSpans(pos.hunk, pos.line); spans != nil {
 		at := 0
 		for _, s := range spans {
-			if at >= r.to {
+			if at >= last {
 				break
 			}
-			from, to := max(r.from-at, 0), min(r.to-at, len(s.Text))
+			from, to := max(first-at, 0), min(last-at, len(s.Text))
 			at += len(s.Text)
 			if from < to {
 				x = c.put(x, line.y, end, s.Text[from:to], t.class(s.Class), false)
 			}
 		}
 	} else {
-		text := f.texts[r.hunk][r.line]
-		x = c.put(x, line.y, end, text[min(r.from, len(text)):min(r.to, len(text))], t.text, false)
+		text := f.shown(pos.hunk, pos.line, min(last, first+maxLineBytes*line.w))
+		x = c.put(x, line.y, end, text[min(first, len(text)):min(last, len(text))], t.text, false)
 	}
 	if find := m.find.text[panelDiff]; find != "" {
-		here := m.mode != modeEdit && m.cursorPos() == linePos{r.file, r.hunk, r.line}
-		m.markText(c, line.x+gutter, line.y, x, f.texts[r.hunk][r.line], r.from, min(r.to, len(f.texts[r.hunk][r.line])), newFinder(find), here)
+		here := m.mode != modeEdit && m.cursorPos() == pos
+		text := f.shown(pos.hunk, pos.line, min(last, first+maxLineBytes*line.w)+len(find)*utf8.UTFMax)
+		m.markText(c, line.x+gutter, line.y, x, text, min(first, len(text)), min(last, len(text)), newFinder(find), here)
 	}
 	if l.NoNewline && r.sub == m.rows.rows[m.itemEnd(m.rowIndex(line.y))].sub {
 		x = c.put(x+1, line.y, end, "no newline at end of file", t.faint, false)
 	}
 	const label = "uncommitted"
-	if uncommitted && r.sub == 0 && !f.uncommittedBefore(r.hunk, r.line) && x+1 < end-len(label) {
+	if uncommitted && r.sub == 0 && !f.uncommittedBefore(pos.hunk, pos.line) && x+1 < end-len(label) {
 		c.right(end, line.y, label, t.amber, false)
 	}
 }
@@ -333,7 +340,7 @@ func (m *Model) rowIndex(y int) int { return m.top + y - m.layout().diff.y }
 
 func (m *Model) drawNote(c *canvas, line rect, r *row, current bool) {
 	t := m.theme
-	note := m.store.Data.Get(r.note)
+	note := m.store.Data.Get(r.note())
 	if note == nil {
 		return
 	}
@@ -345,10 +352,10 @@ func (m *Model) drawNote(c *canvas, line rect, r *row, current bool) {
 	if r.sub > 0 {
 		c.fill(area, t.bar)
 		color := t.text
-		if r.soft {
+		if r.extra != nil && r.extra.soft {
 			color = t.soft
 		}
-		c.put(x, line.y, end, r.text, color, false)
+		c.put(x, line.y, end, r.text(), color, false)
 		return
 	}
 	bg := t.bar
@@ -370,7 +377,7 @@ func (m *Model) drawNote(c *canvas, line rect, r *row, current bool) {
 	}
 	label, color := noteLabel(note, t)
 	x = c.put(x, line.y, end, label, color, true)
-	c.put(x+2, line.y, end, truncate(r.text, end-x-2), t.soft, false)
+	c.put(x+2, line.y, end, truncate(r.text(), end-x-2), t.soft, false)
 }
 
 func noteLabel(c *review.Comment, t *theme) (string, rgb) {
@@ -400,7 +407,7 @@ func (m *Model) drawEditor(c *canvas, line rect, r *row, lines []string) {
 		}
 		x = c.put(x, line.y, end, title, t.pink, true)
 		c.put(x+2, line.y, end, m.draft.Where(), t.soft, false)
-	case r.sub == m.editorRows()-1:
+	case int(r.sub) == m.editorRows()-1:
 		c.fill(area, t.bar)
 		if m.discardNext {
 			c.put(x, line.y, end, "Press esc again to discard the text.", t.amber, true)
@@ -415,7 +422,7 @@ func (m *Model) drawEditor(c *canvas, line rect, r *row, lines []string) {
 		}
 	default:
 		c.fill(area, t.field)
-		if i := r.sub - 1; i < len(lines) {
+		if i := int(r.sub) - 1; i < len(lines) {
 			w := m.editor.Width()
 			text := ansi.Truncate(lines[i], w, "")
 			if pad := w - ansi.StringWidth(text); pad > 0 {

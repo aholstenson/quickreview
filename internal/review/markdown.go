@@ -107,9 +107,9 @@ func (c *Comment) removedAt(files []diff.File) int {
 			next := max(h.NewStart, 1)
 			for _, l := range h.Lines {
 				if l.New > 0 {
-					next = l.New + 1
+					next = int(l.New) + 1
 				}
-				if l.Kind == diff.Removed && l.Old == c.Start {
+				if l.Kind == diff.Removed && int(l.Old) == c.Start {
 					return next
 				}
 			}

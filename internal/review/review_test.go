@@ -183,7 +183,7 @@ func TestMarkdownKeepsCodeThatIsGone(t *testing.T) {
 	removed.Body = "Why?"
 	moved := slices.Clone(files)
 	moved[0].Hunks = []diff.Hunk{{OldStart: 2, NewStart: 40, Lines: []diff.Line{
-		{Kind: diff.Context, Text: "x", Old: 1, New: 40}, {Kind: diff.Removed, Text: "\told()", Old: removed.Start},
+		{Kind: diff.Context, Text: "x", Old: 1, New: 40}, {Kind: diff.Removed, Text: "\told()", Old: int32(removed.Start)},
 	}}}
 	deleted := slices.Clone(files)
 	deleted[0].Status = diff.StatusDeleted

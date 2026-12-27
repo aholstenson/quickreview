@@ -27,7 +27,7 @@ func (m *Model) position() position {
 	p := position{valid: true, row: m.rows.rows[m.cursor], screenY: m.cursor - m.top}
 	if f := m.fileOf(p.row); f != nil {
 		p.path = f.Path
-		if p.row.hunk >= 0 && p.row.line >= 0 && p.row.hunk < len(f.Hunks) && p.row.line < len(f.Hunks[p.row.hunk].Lines) {
+		if p.row.hunk >= 0 && p.row.line >= 0 && int(p.row.hunk) < len(f.Hunks) && int(p.row.line) < len(f.Hunks[p.row.hunk].Lines) {
 			p.line = f.Hunks[p.row.hunk].Lines[p.row.line]
 		}
 	}
@@ -35,7 +35,7 @@ func (m *Model) position() position {
 }
 
 func (m *Model) fileOf(r row) *docFile {
-	if r.file < 0 || r.file >= len(m.doc.files) {
+	if r.file < 0 || int(r.file) >= len(m.doc.files) {
 		return nil
 	}
 	return m.doc.files[r.file]
@@ -60,7 +60,7 @@ func (m *Model) restore(p position) {
 		if r.sub != 0 {
 			continue
 		}
-		if p.row.note != "" && r.note == p.row.note && r.kind == rowNote {
+		if p.row.note() != "" && r.note() == p.row.note() && r.kind == rowNote {
 			consider(i, 1<<30)
 			continue
 		}
@@ -76,9 +76,9 @@ func (m *Model) restore(p position) {
 				continue
 			}
 			l := &f.Hunks[r.hunk].Lines[r.line]
-			dist := abs(l.New - p.line.New)
+			dist := abs(int(l.New - p.line.New))
 			if p.line.Kind == diff.Removed || l.Kind == diff.Removed {
-				dist = abs(l.Old - p.line.Old)
+				dist = abs(int(l.Old - p.line.Old))
 			}
 			score := 1<<20 - min(dist, 1<<18)
 			if l.Kind == p.line.Kind && l.Text == p.line.Text {
@@ -165,7 +165,7 @@ func (m *Model) ensureVisible() {
 // currentFile returns the index of the file under the cursor.
 func (m *Model) currentFile() int {
 	if m.cursor < len(m.rows.rows) {
-		return max(0, m.rows.rows[m.cursor].file)
+		return max(0, int(m.rows.rows[m.cursor].file))
 	}
 	return 0
 }
@@ -201,7 +201,8 @@ func (m *Model) scroll(n int) {
 
 func (m *Model) inSelectionHunk(i int) bool {
 	r := &m.rows.rows[i]
-	return r.kind == rowLine && r.file == m.selection.file && r.hunk == m.selection.hunk
+	at := r.pos()
+	return r.kind == rowLine && at.file == m.selection.file && at.hunk == m.selection.hunk
 }
 
 // moveLines moves the cursor to the next or the previous item. A selection
@@ -289,7 +290,7 @@ func (m *Model) moveNote(dir int) {
 		if r := &m.rows.rows[i]; r.kind == rowNote && r.sub == 0 {
 			m.selection = nil
 			m.moveTo(i)
-			m.syncNote(r.note)
+			m.syncNote(r.note())
 			return
 		}
 	}
@@ -307,7 +308,7 @@ func (m *Model) syncNote(id string) {
 // the comment is not there.
 func (m *Model) showNote(id string) bool {
 	for i := range m.rows.rows {
-		if r := &m.rows.rows[i]; r.kind == rowNote && r.note == id {
+		if r := &m.rows.rows[i]; r.kind == rowNote && r.note() == id {
 			m.selection = nil
 			m.moveTo(i)
 			m.syncNote(id)
@@ -373,11 +374,12 @@ func (m *Model) selectedLines() (file, hunk, first, last int, ok bool) {
 	if r.kind != rowLine {
 		return 0, 0, 0, 0, false
 	}
-	first, last = r.line, r.line
-	if s := m.selection; s != nil && s.file == r.file && s.hunk == r.hunk {
-		first, last = min(s.line, r.line), max(s.line, r.line)
+	at := r.pos()
+	first, last = at.line, at.line
+	if s := m.selection; s != nil && s.file == at.file && s.hunk == at.hunk {
+		first, last = min(s.line, at.line), max(s.line, at.line)
 	}
-	return r.file, r.hunk, first, last, true
+	return at.file, at.hunk, first, last, true
 }
 
 // noteAtCursor returns the comment that a key such as "resolve" applies to:
@@ -399,7 +401,7 @@ func (m *Model) noteAtCursor() *review.Comment {
 	}
 	r := m.rows.rows[m.cursor]
 	if r.kind == rowNote {
-		return m.store.Data.Get(r.note)
+		return m.store.Data.Get(r.note())
 	}
 	if r.kind != rowLine {
 		return nil
@@ -412,9 +414,9 @@ func (m *Model) noteAtCursor() *review.Comment {
 			continue
 		}
 		start, end, exact := c.Place(f.File)
-		n := l.New
+		n := int(l.New)
 		if c.Side == review.Old {
-			n = l.Old
+			n = int(l.Old)
 		}
 		if exact && n >= start && n <= end {
 			return c

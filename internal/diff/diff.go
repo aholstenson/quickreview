@@ -30,10 +30,13 @@ const (
 
 // Line is one line of a hunk. Old is 0 for added lines and New is 0 for
 // removed lines.
+//
+// A large branch has hundreds of thousands of lines. The size and the order of
+// the fields keep them small.
 type Line struct {
-	Kind        Kind
-	Old, New    int
 	Text        string
+	Old, New    int32
+	Kind        Kind
 	Uncommitted bool
 	// NoNewline is true when the file ends after this line without a newline.
 	NoNewline bool
@@ -141,9 +144,9 @@ func MarkUncommitted(all, committed, work []File) {
 				line := &f.Hunks[h].Lines[l]
 				switch line.Kind {
 				case Added:
-					line.Uncommitted = added[f.Path][line.New]
+					line.Uncommitted = added[f.Path][int(line.New)]
 				case Removed:
-					line.Uncommitted = !removed[f.OldPath][line.Old]
+					line.Uncommitted = !removed[f.OldPath][int(line.Old)]
 				}
 			}
 		}
@@ -172,9 +175,9 @@ func lineSet(f *File, kind Kind) map[int]bool {
 				continue
 			}
 			if kind == Added {
-				set[l.New] = true
+				set[int(l.New)] = true
 			} else {
-				set[l.Old] = true
+				set[int(l.Old)] = true
 			}
 		}
 	}

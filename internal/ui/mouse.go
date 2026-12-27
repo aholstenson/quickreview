@@ -144,9 +144,9 @@ func (m *Model) clickDiff(y int) tea.Cmd {
 		return nil
 	}
 	r := m.rows.rows[i]
-	if y == m.layout().diff.y && r.file >= 0 && r.file < len(m.rows.fileRow) && i > m.rows.fileRow[r.file] {
+	if y == m.layout().diff.y && r.file >= 0 && int(r.file) < len(m.rows.fileRow) && i > m.rows.fileRow[r.file] {
 		// This row shows the file header, not the line below it.
-		m.showFile(r.file)
+		m.showFile(int(r.file))
 		return nil
 	}
 	i = m.itemStart(i)
@@ -158,13 +158,13 @@ func (m *Model) clickDiff(y int) tea.Cmd {
 	m.cursor = i
 	m.syncFile()
 	if r.kind == rowNote {
-		m.syncNote(r.note)
+		m.syncNote(r.note())
 	}
 	if m.mouse.count == 2 {
 		return m.diffKey("enter")
 	}
 	if r.kind == rowLine {
-		m.mouse.drag, m.mouse.from = true, linePos{r.file, r.hunk, r.line}
+		m.mouse.drag, m.mouse.from = true, r.pos()
 	}
 	return nil
 }
@@ -186,10 +186,11 @@ func (m *Model) dragTo(y int) {
 	}
 	i = m.itemStart(i)
 	r := m.rows.rows[i]
-	if r.kind != rowLine || r.file != m.mouse.from.file || r.hunk != m.mouse.from.hunk {
+	at := r.pos()
+	if r.kind != rowLine || at.file != m.mouse.from.file || at.hunk != m.mouse.from.hunk {
 		return
 	}
-	if m.selection == nil && r.line == m.mouse.from.line {
+	if m.selection == nil && at.line == m.mouse.from.line {
 		return
 	}
 	from := m.mouse.from

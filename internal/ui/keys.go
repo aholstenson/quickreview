@@ -236,9 +236,9 @@ func (m *Model) diffKey(key string) tea.Cmd {
 		r := m.rows.rows[m.cursor]
 		switch r.kind {
 		case rowFile:
-			m.toggleFold(r.file)
+			m.toggleFold(int(r.file))
 		case rowNote:
-			return m.edit(*m.store.Data.Get(r.note))
+			return m.edit(*m.store.Data.Get(r.note()))
 		case rowLine:
 			return m.commentOnLines()
 		}
@@ -248,7 +248,8 @@ func (m *Model) diffKey(key string) tea.Cmd {
 
 func (m *Model) startSelection() {
 	if r := m.rows.rows[m.cursor]; m.selection == nil && r.kind == rowLine {
-		m.selection = &linePos{r.file, r.hunk, r.line}
+		at := r.pos()
+		m.selection = &at
 	}
 }
 
@@ -385,9 +386,9 @@ func (m *Model) commentOnLines() tea.Cmd {
 		if m.cursor < len(m.rows.rows) {
 			switch r := m.rows.rows[m.cursor]; r.kind {
 			case rowFile:
-				return m.commentOnFile(r.file)
+				return m.commentOnFile(int(r.file))
 			case rowNote:
-				return m.edit(*m.store.Data.Get(r.note))
+				return m.edit(*m.store.Data.Get(r.note()))
 			}
 		}
 		return nil

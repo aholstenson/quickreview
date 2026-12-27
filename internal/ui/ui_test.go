@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -1663,5 +1664,44 @@ func TestLargeFileStaysOpen(t *testing.T) {
 	a.send(tea.FocusMsg{})
 	if l := a.lineAtCursor(); l != "line 40" {
 		t.Errorf("the cursor is on %q", l)
+	}
+}
+
+// TestShownText compares the short ways with the complete text.
+func TestShownText(t *testing.T) {
+	t.Parallel()
+	texts := []string{
+		"", "plain", "\tif x {\t// y", "a\x1b[31mb", "wide 漢字", "e\u0301 accent", "bad \xff\xfe bytes", "del\x7f", "\u202eback",
+		"mix\t漢\t\x01\t" + strings.Repeat("ab\t漢e\u0301", 200), strings.Repeat("\u2028", 100), strings.Repeat("x", 500),
+	}
+	for _, text := range texts {
+		full := clean(text)
+		if got := cleanLen(text); got != len(full) {
+			t.Errorf("%.20q: got the length %d, want %d", text, got, len(full))
+		}
+		if len(full) < len(text) {
+			t.Errorf("%.20q: the text on the screen is shorter", text)
+		}
+		f := newDocFile(&diff.File{Hunks: []diff.Hunk{{Lines: []diff.Line{{Kind: diff.Added, Text: text, New: 1}}}}})
+		if f.longest != len(full) {
+			t.Errorf("%.20q: longest is %d", text, f.longest)
+		}
+		for limit := range len(full) + 10 {
+			got := f.shown(0, 0, limit)
+			if n := min(limit, len(full)); len(got) < n || got[:n] != full[:n] {
+				t.Fatalf("%.20q, limit %d: got %q", text, limit, got)
+			}
+		}
+	}
+}
+
+// TestRowsStaySmall protects the memory use on large branches.
+func TestRowsStaySmall(t *testing.T) {
+	t.Parallel()
+	if n := unsafe.Sizeof(row{}); n > 40 {
+		t.Errorf("a row has %d bytes", n)
+	}
+	if n := unsafe.Sizeof(diff.Line{}); n > 32 {
+		t.Errorf("a line has %d bytes", n)
 	}
 }

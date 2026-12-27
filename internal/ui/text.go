@@ -67,6 +67,22 @@ func cleanFrom(s string, col int) (string, int) {
 	return b.String(), col
 }
 
+// cleanLen returns the length of clean(s), and does not make the text.
+func cleanLen(s string) int {
+	n := 0
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c >= 0x20 && c < 0x7f:
+			n++
+		case c == '\t':
+			n += tabWidth - n%tabWidth
+		default:
+			return len(clean(s))
+		}
+	}
+	return n
+}
+
 // cleanSpans does the same as clean for a line with colors.
 func cleanSpans(spans []highlight.Span) []highlight.Span {
 	out := make([]highlight.Span, len(spans))

@@ -31,6 +31,9 @@ func Parse(out string) ([]File, error) {
 type parser struct {
 	rest string
 	line int
+	// lines has the lines of the current hunk. Each hunk gets a copy with the
+	// exact size.
+	lines []Line
 }
 
 func (p *parser) peek() (string, bool) {
@@ -185,6 +188,7 @@ func (p *parser) hunk() (Hunk, error) {
 	}
 	oldNo, newNo := h.OldStart, h.NewStart
 	oldLeft, newLeft := h.OldLines, h.NewLines
+	p.lines = p.lines[:0]
 	for oldLeft > 0 || newLeft > 0 {
 		if _, ok := p.peek(); !ok {
 			return h, fmt.Errorf("diff line %d: hunk ends too early", p.line)
@@ -198,33 +202,35 @@ func (p *parser) hunk() (Hunk, error) {
 		l := Line{Kind: kind, Text: text}
 		switch kind {
 		case Context:
-			l.Old, l.New = oldNo, newNo
+			l.Old, l.New = int32(oldNo), int32(newNo)
 			oldNo, newNo = oldNo+1, newNo+1
 			oldLeft, newLeft = oldLeft-1, newLeft-1
 		case Added:
-			l.New = newNo
+			l.New = int32(newNo)
 			newNo, newLeft = newNo+1, newLeft-1
 		case Removed:
-			l.Old = oldNo
+			l.Old = int32(oldNo)
 			oldNo, oldLeft = oldNo+1, oldLeft-1
 		case '\\':
-			markNoNewline(&h)
+			p.markNoNewline()
 			continue
 		default:
 			return h, fmt.Errorf("diff line %d: unknown line type %q", p.line, raw[0])
 		}
-		h.Lines = append(h.Lines, l)
+		p.lines = append(p.lines, l)
 	}
 	if line, ok := p.peek(); ok && strings.HasPrefix(line, `\`) {
 		p.next()
-		markNoNewline(&h)
+		p.markNoNewline()
 	}
+	h.Lines = make([]Line, len(p.lines))
+	copy(h.Lines, p.lines)
 	return h, nil
 }
 
-func markNoNewline(h *Hunk) {
-	if n := len(h.Lines); n > 0 {
-		h.Lines[n-1].NoNewline = true
+func (p *parser) markNoNewline() {
+	if n := len(p.lines); n > 0 {
+		p.lines[n-1].NoNewline = true
 	}
 }
 

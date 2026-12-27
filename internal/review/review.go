@@ -149,9 +149,9 @@ func OnDiffLines(f *diff.File, hunk, first, last int) Comment {
 
 func lineNo(l diff.Line, side Side) int {
 	if side == Old {
-		return l.Old
+		return int(l.Old)
 	}
-	return l.New
+	return int(l.New)
 }
 
 // Numbered is a line of a file with its line number.
@@ -370,7 +370,7 @@ func reanchor(c *Comment, src Source) {
 func isRemoved(f *diff.File, start, end int) bool {
 	for _, h := range f.Hunks {
 		for _, l := range h.Lines {
-			if l.Kind == diff.Removed && l.Old >= start && l.Old <= end {
+			if l.Kind == diff.Removed && int(l.Old) >= start && int(l.Old) <= end {
 				return true
 			}
 		}
