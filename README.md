@@ -25,14 +25,23 @@ quickreview develop    # compare with a different branch, tag or commit
 
 Press `?` to see all keys. The mouse also works: click, drag to select lines, double-click to comment, and scroll.
 
-In a large branch, `pgdn` and `pgup` move one page, and `g` and `G` go to the start and the end. These keys work in the diff and in the lists. A scrollbar shows when the content does not fit. You can drag it.
+These keys work from the diff and from all lists:
+
+| Go to the previous or the next | Keys |
+|---|---|
+| File | `←` `→`, or `h` `l`, or `[` `]` |
+| Commit | `shift+←` `shift+→`, or `,` `.` |
+| Change | `D` `d`, or `{` `}` |
+| Comment, or line with the search text | `N` `n` |
+
+In a large branch, `pgdn` and `pgup` move one page, and `g` and `G` go to the start and the end. A scrollbar shows when the content does not fit. You can drag it.
 
 ## Find files, commits and text
 
-Press `/` and type. It works on the panel that has the focus, so press `1`, `2`, `3` or `4` first to select a panel.
+Press `/` or `s` and type. It works on the panel that has the focus, so press `1`, `2`, `3` or `4` first to select a panel.
 
-- **Files:** shows the files with these words in the path. `]` and `[` then go only through these files.
-- **Commits:** shows the commits with these words in the subject or the author. The start of a hash also works.
+- **Files:** shows the files with these words in the path. The keys for the next and the previous file then go only through these files.
+- **Commits:** shows the commits with these words in the subject or the author. The start of a hash also works. The keys for the next and the previous commit then go only through these commits.
 - **Comments:** shows the comments with these words in the text or the path.
 - **Diff:** goes to the lines with this text, also in folded files. `n` and `N` go to the next and the previous line.
 

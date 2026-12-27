@@ -63,7 +63,7 @@ func (m *Model) commonKey(key string) (tea.Cmd, bool) {
 		return tea.Quit, true
 	case "?":
 		m.mode, m.helpTop = modeHelp, 0
-	case "/":
+	case "/", "s":
 		m.openFind()
 	case "tab":
 		m.setFocus((m.focus + 1) % 4)
@@ -103,17 +103,21 @@ func (m *Model) commonKey(key string) (tea.Cmd, bool) {
 		return m.toggleViewed(m.currentFile()), true
 	case "C":
 		return m.commentOnFile(m.currentFile()), true
-	case "[":
+	case "left", "h", "[":
 		if f := m.currentFile(); len(m.rows.fileRow) > 0 && m.cursor > m.rows.fileRow[f] {
 			m.showFile(f)
 		} else {
 			m.showFile(m.fileBeside(f, -1))
 		}
-	case "]":
+	case "right", "→", "l", "]":
 		m.showFile(m.fileBeside(m.currentFile(), 1))
-	case "{":
+	case "shift+left", ",":
+		return m.moveItem(panelCommits, -1), true
+	case "shift+right", ".":
+		return m.moveItem(panelCommits, 1), true
+	case "D", "{":
 		m.moveChange(-1)
-	case "}":
+	case "d", "}":
 		m.moveChange(1)
 	case "n", "N":
 		dir := 1

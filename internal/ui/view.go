@@ -2,12 +2,14 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/aholstenson/quickreview/internal/diff"
+	"github.com/aholstenson/quickreview/internal/git"
 	"github.com/aholstenson/quickreview/internal/review"
 )
 
@@ -106,7 +108,11 @@ func (m *Model) drawTitle(c *canvas) {
 	case m.scope.work && m.doc.commit == nil:
 		x = c.put(x, 0, right, "uncommitted   ", t.amber, false)
 	case m.doc.commit != nil:
-		x = c.put(x, 0, right, "commit "+m.doc.commit.Short+"   ", t.blue, false)
+		text := "commit " + m.doc.commit.Short
+		if i := slices.IndexFunc(m.snap.Commits, func(k git.Commit) bool { return k.Hash == m.doc.commit.Hash }); i >= 0 {
+			text += fmt.Sprintf(", %d of %d", i+1, len(m.snap.Commits))
+		}
+		x = c.put(x, 0, right, text+"   ", t.blue, false)
 	}
 	added, removed, viewed := 0, 0, 0
 	for _, f := range m.doc.files {
@@ -481,9 +487,9 @@ func (m *Model) drawFooter(c *canvas) {
 	case m.find.text[panelDiff] != "":
 		hints = []hint{{"n", "next match"}, {"N", "previous match"}, {"/", "new search"}, {"esc", "clear search"}, {"c", "comment"}, {"f", "flag"}, {"?", "help"}}
 	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].kind == rowFile:
-		hints = []hint{{"]", "next file"}, {"/", "search"}, {"enter", "fold"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"L", "layout"}, {"?", "help"}}
+		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"enter", "fold"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"?", "help"}}
 	default:
-		hints = []hint{{"]", "next file"}, {"/", "search"}, {"v", "select"}, {"c", "comment"}, {"f", "flag"}, {"space", "viewed"}, {"u", "uncommitted"}, {"L", "layout"}, {"?", "help"}}
+		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"v", "select"}, {"c", "comment"}, {"f", "flag"}, {"space", "viewed"}, {"u", "uncommitted"}, {"?", "help"}}
 	}
 	m.drawHints(c, hints)
 }
@@ -506,8 +512,14 @@ func (m *Model) drawHints(c *canvas, hints []hint) {
 		return
 	}
 	x := 2
-	for _, h := range hints {
-		w := ansi.StringWidth(h.key) + 1 + ansi.StringWidth(h.text)
+	width := func(h hint) int { return ansi.StringWidth(h.key) + 1 + ansi.StringWidth(h.text) }
+	for i, h := range hints {
+		w, last := width(h), hints[len(hints)-1]
+		if i < len(hints)-1 && last.key == "?" && x+w+3+width(last) > end {
+			// The help has all the keys that do not fit.
+			h, w = last, width(last)
+			hints = nil
+		}
 		if x+w > end {
 			return
 		}
@@ -516,5 +528,8 @@ func (m *Model) drawHints(c *canvas, hints []hint) {
 		x = c.put(x+1, y, end, h.text, t.soft, false)
 		m.button(rect{start, y, w, 1}, h.key)
 		x += 3
+		if hints == nil {
+			return
+		}
 	}
 }

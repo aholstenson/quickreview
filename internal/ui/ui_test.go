@@ -176,6 +176,8 @@ func (a *app) keys(keys ...string) {
 		"enter": {Code: tea.KeyEnter}, "esc": {Code: tea.KeyEscape}, "tab": {Code: tea.KeyTab},
 		"space": {Code: tea.KeySpace, Text: " "}, "ctrl+s": {Code: 's', Mod: tea.ModCtrl},
 		"ctrl+d": {Code: 'd', Mod: tea.ModCtrl}, "down": {Code: tea.KeyDown}, "up": {Code: tea.KeyUp},
+		"left": {Code: tea.KeyLeft}, "right": {Code: tea.KeyRight},
+		"shift+left": {Code: tea.KeyLeft, Mod: tea.ModShift}, "shift+right": {Code: tea.KeyRight, Mod: tea.ModShift},
 		"backspace": {Code: tea.KeyBackspace},
 	}
 	for _, k := range keys {
@@ -752,6 +754,72 @@ func TestSearchStaysAfterReload(t *testing.T) {
 	a.want("2 of 2")
 	a.keys("enter", "n")
 	a.want("1 of 2", "Retry-After is in seconds.")
+}
+
+func TestJumpKeys(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	path := func() string { return a.doc.files[a.currentFile()].Path }
+	for _, k := range [][2]string{{"right", "left"}, {"l", "h"}, {"]", "["}} {
+		a.keys("g", k[0], k[0])
+		if path() != "internal/server/middleware.go" {
+			t.Errorf("%s went to %s", k[0], path())
+		}
+		a.keys(k[1])
+		if path() != "docs/limits.md" {
+			t.Errorf("%s went to %s", k[1], path())
+		}
+	}
+	a.keys("g", "d")
+	if a.lineAtCursor() != "limits:" {
+		t.Errorf("d went to %q", a.lineAtCursor())
+	}
+	a.keys("d", "D")
+	if a.lineAtCursor() != "limits:" {
+		t.Errorf("D went to %q", a.lineAtCursor())
+	}
+	a.click("→ next file")
+	if path() != "docs/limits.md" {
+		t.Errorf("the key hint went to %s", path())
+	}
+}
+
+func TestJumpCommits(t *testing.T) {
+	t.Parallel()
+	for _, k := range [][2]string{{"shift+right", "shift+left"}, {".", ","}} {
+		a := newApp(t, 144, 60)
+		a.goTo("X-API-Key")
+		a.keys(k[0])
+		a.want("uncommitted   2 files")
+		a.keys(k[0])
+		a.want(", 1 of 2   2 files")
+		if a.focus != panelDiff || a.doc.files[a.currentFile()].Path != "internal/server/middleware.go" {
+			t.Errorf("%s must stay in the diff and in the file", k[0])
+		}
+		a.keys(k[0], k[0])
+		a.want(", 2 of 2   1 file")
+		a.keys(k[1])
+		a.want(", 1 of 2   2 files")
+
+		// The filter of the commits limits the jumps.
+		a.keys("esc", "2", "s")
+		a.typed("config")
+		a.keys("enter", "4", "g")
+		a.want(", 2 of 2   1 file")
+		a.keys(k[1])
+		a.want(", 2 of 2   1 file")
+	}
+}
+
+func TestHelpHintStays(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 30)
+	a.goTo("Retry-After")
+	a.keys("f")
+	for _, w := range []int{50, 70, 90, 110, 130, 144} {
+		a.send(tea.WindowSizeMsg{Width: w, Height: 30})
+		a.want("? help", "y copies 1 comment")
+	}
 }
 
 func TestFinder(t *testing.T) {
