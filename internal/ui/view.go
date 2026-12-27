@@ -88,6 +88,7 @@ func (m *Model) drawTitle(c *canvas) {
 	c.fill(rect{0, 0, c.w, 1}, t.bg)
 	right := c.w - 2
 	switch {
+	case m.snap.Detail == git.DetailCommits:
 	case len(m.snap.Work) == 0:
 		right = c.right(right, 0, "nothing uncommitted", t.faint, false)
 	case m.hideUncommitted:
@@ -113,6 +114,13 @@ func (m *Model) drawTitle(c *canvas) {
 			text += fmt.Sprintf(", %d of %d", i+1, len(m.snap.Commits))
 		}
 		x = c.put(x, 0, right, text+"   ", t.blue, false)
+	}
+	if m.doc.partial {
+		if m.snap.Detail != git.DetailCommits {
+			x = c.put(x, 0, right, plural(len(m.doc.files), "file")+"  ", t.soft, false)
+		}
+		c.put(x, 0, right, "reading the changes…", t.faint, false)
+		return
 	}
 	added, removed, viewed := 0, 0, 0
 	for _, f := range m.doc.files {
@@ -144,6 +152,17 @@ func (m *Model) putStats(c *canvas, x, y, maxX, added, removed int) int {
 
 func (m *Model) drawDiff(c *canvas, area rect) {
 	t := m.theme
+	if m.doc.partial {
+		// The header is where it stays when the lines arrive.
+		if len(m.doc.files) > 0 {
+			m.drawFileHeader(c, rect{area.x, area.y, area.w, 1}, m.currentFile(), m.focus == panelDiff)
+		}
+		if len(m.doc.files) > 0 || m.snap.Detail == git.DetailCommits {
+			c.put(area.x+gutter, area.y+2, area.x+area.w, "Reading the changes…", t.faint, false)
+		}
+		m.drawKeycap(c, area.x+area.w-2-keycapWidth, area.y, panelDiff)
+		return
+	}
 	if len(m.doc.files) == 0 {
 		title := "No changes between " + clean(m.snap.Branch) + " and " + clean(m.snap.Base)
 		if m.scope != (scope{}) {

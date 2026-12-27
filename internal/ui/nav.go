@@ -320,7 +320,7 @@ func (m *Model) showNote(id string) bool {
 // openNote moves to a comment, and changes the scope when this is necessary.
 func (m *Model) openNote(id string) tea.Cmd {
 	c := m.store.Data.Get(id)
-	if c == nil || m.showNote(id) {
+	if c == nil || m.partial() || m.showNote(id) {
 		return nil
 	}
 	want := scope{}

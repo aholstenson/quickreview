@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/aholstenson/quickreview/internal/diff"
+	"github.com/aholstenson/quickreview/internal/git"
 )
 
 // sideRow is one row of a list. item is -1 for a row that cannot be selected.
@@ -70,6 +71,12 @@ func (m *Model) drawColumn(c *canvas, area rect) {
 func (m *Model) panelTitle(p panel) (title, detail string) {
 	switch p {
 	case panelFiles:
+		if m.doc.partial {
+			if m.snap.Detail == git.DetailCommits {
+				return "Files", ""
+			}
+			return "Files", fmt.Sprint(len(m.doc.files))
+		}
 		viewed := 0
 		for _, f := range m.doc.files {
 			if m.isViewed(f) {
@@ -238,6 +245,9 @@ func (m *Model) listRows(p panel, tree bool) []sideRow {
 
 func (m *Model) fileRows(tree bool, visible []int) []sideRow {
 	if len(m.doc.files) == 0 {
+		if m.doc.partial && m.snap.Detail == git.DetailCommits {
+			return m.message("Reading the files…")
+		}
 		return m.message("No changed files")
 	}
 	var rows []sideRow
@@ -408,6 +418,9 @@ func (m *Model) drawTopPanel(c *canvas, area rect) {
 	for i, n := range counts {
 		titles[i], _ = m.panelTitle(panel(i))
 		long[i] = fmt.Sprintf("%s %d", titles[i], n)
+		if panel(i) == panelFiles && m.snap.Detail == git.DetailCommits {
+			long[i] = titles[i]
+		}
 		width += len(long[i]) + keycapRoom + gap
 	}
 	if x+width-gap > area.w-2 {

@@ -75,8 +75,8 @@ type Model struct {
 	snap    *git.Snapshot
 	store   *review.Store
 	loading bool
-	// state is the state of the repository before the last good load.
-	state git.State
+	// watch looks for changes on a schedule.
+	watch watchState
 	// reload is true when a new load must start after the current load.
 	reload  bool
 	loadErr error
@@ -162,8 +162,10 @@ func New(ctx context.Context, repo *git.Repo, opts Options) *Model {
 }
 
 type loadedMsg struct {
+	// scheduled is true when the user did not ask for the load.
+	scheduled bool
+
 	snap     *git.Snapshot
-	state    git.State
 	docs     documents
 	store    *review.Store
 	anchored []review.Comment
@@ -186,7 +188,7 @@ type toastDoneMsg struct{ id int }
 
 // Init starts the first load.
 func (m *Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{m.load()}
+	cmds := []tea.Cmd{m.load(), m.nextTick()}
 	if !m.themeKnown {
 		cmds = append(cmds, tea.RequestBackgroundColor)
 	}
@@ -194,44 +196,94 @@ func (m *Model) Init() tea.Cmd {
 }
 
 // load reads the branch, and moves the comments to the new lines.
-func (m *Model) load() tea.Cmd { return m.loadFrom(git.State{}) }
-
-// loadFrom loads the branch. state is from before the load, or empty when it
-// is not known.
-func (m *Model) loadFrom(state git.State) tea.Cmd {
+func (m *Model) load() tea.Cmd {
 	m.loading = true
 	ctx, repo, base := m.ctx, m.repo, m.opts.Base
+	if m.snap != nil {
+		return func() tea.Msg { return readBranch(ctx, repo, base, nil) }
+	}
 	return func() tea.Msg {
-		msg := loadedMsg{state: state}
-		branch, detached, err := repo.CurrentBranch(ctx)
-		if err == nil {
-			if msg.store, msg.err = review.OpenStore(repo.CommonDir, branch, detached); msg.err != nil {
-				return msg
+		// The buffer has room for all messages, so that the load can always
+		// end.
+		steps := make(chan tea.Msg, 8)
+		go func() {
+			steps <- readBranch(ctx, repo, base, func(o outlineMsg) { steps <- o })
+		}()
+		var next tea.Cmd
+		next = func() tea.Msg {
+			msg := <-steps
+			if o, ok := msg.(outlineMsg); ok {
+				o.next = next
+				return o
 			}
-			if base == "" {
-				base = msg.store.Data.Base
-			}
-		}
-		msg.snap, msg.err = repo.Load(ctx, base)
-		if msg.err != nil && m.opts.Base == "" && base != "" {
-			// The saved base can be a branch that does not exist now.
-			if msg.snap, msg.err = repo.Load(ctx, ""); msg.err == nil {
-				msg.notice = "The branch " + base + " is gone. Now compared with " + msg.snap.Base + "."
-			}
-		}
-		if msg.err != nil {
 			return msg
 		}
-		if msg.store == nil {
-			if msg.store, msg.err = review.OpenStore(repo.CommonDir, msg.snap.Branch, msg.snap.Detached); msg.err != nil {
-				return msg
-			}
+		return next()
+	}
+}
+
+// outlineMsg has the parts of the branch that git reads quickly.
+type outlineMsg struct {
+	snap  *git.Snapshot
+	docs  documents
+	store *review.Store
+	// next waits for the next part.
+	next tea.Cmd
+}
+
+// readBranch loads the branch. When outline is not nil, it gets the first parts
+// before the load ends.
+func readBranch(ctx context.Context, repo *git.Repo, from string, outline func(outlineMsg)) loadedMsg {
+	var msg loadedMsg
+	base := from
+	branch, detached, err := repo.CurrentBranch(ctx)
+	if err == nil {
+		if msg.store, msg.err = review.OpenStore(repo.CommonDir, branch, detached); msg.err != nil {
+			return msg
 		}
-		msg.docs = newDocuments(msg.snap)
-		msg.anchored = review.Reanchor(msg.store.Data.Comments, source(ctx, repo, msg.snap, msg.store.Data.Comments))
-		go warmLanguages(msg.anchored)
+		if base == "" {
+			base = msg.store.Data.Base
+		}
+	}
+	var show func(*git.Snapshot)
+	if outline != nil && msg.store != nil {
+		store := msg.store
+		show = func(s *git.Snapshot) { outline(outlineMsg{snap: s, docs: newDocuments(s), store: store}) }
+	}
+	msg.snap, msg.err = repo.LoadWithOutline(ctx, base, show)
+	if msg.err != nil && from == "" && base != "" {
+		// The saved base can be a branch that does not exist now.
+		if msg.snap, msg.err = repo.LoadWithOutline(ctx, "", show); msg.err == nil {
+			msg.notice = "The branch " + base + " is gone. Now compared with " + msg.snap.Base + "."
+		}
+	}
+	if msg.err != nil {
 		return msg
 	}
+	if msg.store == nil {
+		if msg.store, msg.err = review.OpenStore(repo.CommonDir, msg.snap.Branch, msg.snap.Detached); msg.err != nil {
+			return msg
+		}
+	}
+	msg.docs = newDocuments(msg.snap)
+	msg.anchored = review.Reanchor(msg.store.Data.Comments, source(ctx, repo, msg.snap, msg.store.Data.Comments))
+	go warmLanguages(msg.anchored)
+	return msg
+}
+
+// partial is true while only the outline of the branch is there.
+func (m *Model) partial() bool { return m.snap != nil && m.snap.Detail != git.DetailFull }
+
+// showOutline shows the lists before the diff is there.
+func (m *Model) showOutline(msg outlineMsg) tea.Cmd {
+	m.loadErr = nil
+	m.snap, m.docs, m.store = msg.snap, msg.docs, msg.store
+	m.branchFileRows = treeHeight(m.snap.All)
+	if m.snap.Detail == git.DetailCommits {
+		// Most branches that need this have more files than rows.
+		m.branchFileRows = m.height
+	}
+	return m.showScope()
 }
 
 // warmLanguages finds the languages of the comments. The search is slow, and
@@ -317,17 +369,17 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return nil
 	case tea.FocusMsg:
 		// The code can change while the user works with the agent.
-		return m.refreshChanged()
-	case checkedMsg:
-		m.loading = false
-		if m.reload {
-			m.reload = false
-			return m.load()
-		}
-		if msg.changed {
-			return m.loadFrom(msg.state)
-		}
+		m.watch.blurred = false
+		return tea.Batch(m.nextTick(), m.check(false))
+	case tea.BlurMsg:
+		m.watch.blurred = true
 		return nil
+	case tickMsg:
+		return m.tick(msg)
+	case checkedMsg:
+		return m.checked(msg)
+	case outlineMsg:
+		return tea.Batch(m.showOutline(msg), msg.next)
 	case loadedMsg:
 		return m.loaded(msg)
 	case commitMsg:
@@ -376,26 +428,6 @@ func (m *Model) refresh() tea.Cmd {
 	return m.load()
 }
 
-// checkedMsg tells if the repository changed after the last load.
-type checkedMsg struct {
-	changed bool
-	state   git.State
-}
-
-// refreshChanged reads the repository again only when it changed. The terminal
-// gets the focus often, and a load of a large branch uses much time.
-func (m *Model) refreshChanged() tea.Cmd {
-	if m.loading || m.snap == nil {
-		return m.refresh()
-	}
-	m.loading = true
-	ctx, repo, old, base, same := m.ctx, m.repo, m.state, m.snap.Base, m.store.Unchanged()
-	return func() tea.Msg {
-		state := repo.State(ctx, base)
-		return checkedMsg{changed: !same() || !state.SameAs(old), state: state}
-	}
-}
-
 func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 	m.loading = false
 	var next tea.Cmd
@@ -403,20 +435,29 @@ func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 		m.reload = false
 		next = m.load()
 	}
+	if msg.scheduled && m.busy() {
+		// The user started to work during the load. A later check finds the
+		// changes again.
+		return next
+	}
+	m.watch.failed = git.State{}
 	if msg.err != nil {
-		if m.snap == nil {
+		m.watch.failed = m.watch.seen
+		if m.snap == nil || m.partial() {
 			m.loadErr = msg.err
+			m.snap, m.doc, m.rows = nil, nil, nil
+			m.scope, m.mode = scope{}, modeNormal
 			return next
 		}
 		return tea.Batch(next, m.fail(msg.err))
 	}
-	first := m.snap == nil
+	first := m.snap == nil || m.partial()
 	m.loadErr = nil
 	if !first && m.snap.Branch != msg.snap.Branch {
 		m.scope = scope{}
 		m.commitDocs = map[string]*document{}
 	}
-	m.snap, m.state, m.docs, m.store = msg.snap, msg.state, msg.docs, msg.store
+	m.snap, m.docs, m.store = msg.snap, msg.docs, msg.store
 	m.branchFileRows = treeHeight(m.snap.All)
 	// The user can save a comment while the load runs. The store in the message
 	// does not have that comment.
@@ -430,12 +471,13 @@ func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 	if m.scope.work && len(m.snap.Work) == 0 {
 		m.scope = scope{}
 	}
-	cmd := m.showScope()
-	if first {
-		m.cursor, m.top = 0, 0
-		m.moveTo(m.nextStop(-1, 1))
-		m.top = 0
+	if first && (m.doc == nil || m.doc.partial) {
+		// The files are at the same place in the outline, and the selected file
+		// stays at the top.
+		m.setDocument(m.docs.all)
+		m.showFile(m.currentFile())
 	}
+	cmd := m.showScope()
 	if err != nil {
 		cmd = tea.Batch(cmd, m.fail(err))
 	} else if msg.notice != "" {
@@ -549,6 +591,7 @@ func (m *Model) setDocument(d *document) {
 			}
 		}
 	}
+	m.keepOpen(old, d)
 	m.doc = d
 	m.findMatches()
 	m.build()
@@ -557,6 +600,24 @@ func (m *Model) setDocument(d *document) {
 	if id := m.pendingNote; id != "" {
 		m.pendingNote = ""
 		m.showNote(id)
+	}
+}
+
+// keepOpen keeps the open files open when their changes are different after a
+// load. Without this, a large file folds while the user reads it.
+func (m *Model) keepOpen(old, d *document) {
+	if old == nil || old == d || old.partial || old.whole != d.whole || old.commit != d.commit {
+		return
+	}
+	for i, f := range old.files {
+		at, ok := d.byPath[f.Path]
+		if !ok || d.files[at].fingerprint == f.fingerprint {
+			continue
+		}
+		folded, known := m.folded[f.fingerprint]
+		if known && !folded || i == m.currentFile() && !m.isFolded(f) {
+			m.folded[d.files[at].fingerprint] = false
+		}
 	}
 }
 
@@ -588,9 +649,14 @@ func (m *Model) build() {
 	if m.draft != nil {
 		m.sizeEditor()
 	}
+	comments := m.store.Data.Comments
+	if m.doc.partial {
+		// The lines of the comments are not known yet.
+		comments = nil
+	}
 	m.rows = buildRows(m.doc, rowOptions{
 		width:        m.rowWidth,
-		comments:     m.store.Data.Comments,
+		comments:     comments,
 		draft:        m.draft,
 		editorRows:   m.editorRows(),
 		hideResolved: m.hideResolved,

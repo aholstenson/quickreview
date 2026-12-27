@@ -32,6 +32,8 @@ type document struct {
 	at string
 	// whole is true when the document has all changes of the branch.
 	whole bool
+	// partial is true when the files have no lines yet.
+	partial bool
 	// byPath and byOldPath have the file index. byOldPath has only renamed
 	// files.
 	byPath, byOldPath map[string]int
@@ -117,6 +119,9 @@ func newDocuments(s *git.Snapshot) documents {
 	d.committed.at = s.Head
 	d.work = newDocument(s.Work, s.Head, git.WorkTree, nil)
 	d.work.at = s.Head
+	for _, doc := range []*document{d.all, d.committed, d.work} {
+		doc.partial = s.Detail != git.DetailFull
+	}
 	return d
 }
 
@@ -316,6 +321,9 @@ func buildRows(d *document, o rowOptions) *rowSet {
 		}
 		rs.fileRow = append(rs.fileRow, len(rs.rows))
 		add(row{kind: rowFile, file: fi, hunk: -1, line: -1})
+		if d.partial {
+			continue
+		}
 		addNotes(linePos{fi, -1, -1})
 		folded := isFolded[fi]
 		for _, n := range fileNotices(f, folded) {

@@ -67,6 +67,7 @@ func (m *Model) wheel(x, y, dir int) {
 	switch {
 	case l.diff.contains(x, y) && m.mode == modePreview:
 		m.scrollPreview(dir * wheelRows)
+	case l.diff.contains(x, y) && m.doc.partial:
 	case l.diff.contains(x, y):
 		m.scroll(dir * wheelRows)
 	case l.side.contains(x, y):
@@ -111,6 +112,11 @@ func (m *Model) click(x, y int) tea.Cmd {
 	if m.mode == modeFind && y != m.height-1 {
 		// A click outside the key hints keeps the text.
 		m.mode = modeNormal
+	}
+	if m.partial() && m.mode == modeNormal && m.layout().diff.contains(x, y) {
+		// The lines are not there yet.
+		m.setFocus(panelDiff)
+		return nil
 	}
 	// The last area is on top.
 	for i := len(m.hits) - 1; i >= 0; i-- {

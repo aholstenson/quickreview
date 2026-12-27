@@ -293,3 +293,39 @@ func TestCheckBase(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultBase(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.write("a.txt", "one\n")
+	f.commit("Start")
+	check := func(name, want string) {
+		t.Helper()
+		if got := f.load("").Base; got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
+	}
+	check("only main", "main")
+	f.git("checkout", "-q", "-b", "a/topic")
+	check("on a branch", "main")
+	start := strings.TrimSpace(f.git("rev-parse", "HEAD"))
+	f.write("a.txt", "two\n")
+	f.commit("Next")
+	f.git("update-ref", "refs/remotes/origin/main", "HEAD")
+	check("the remote is nearer", "origin/main")
+	f.git("branch", "-f", "main", "HEAD")
+	f.git("update-ref", "refs/remotes/origin/main", start)
+	check("the local branch is nearer", "main")
+	f.git("update-ref", "refs/remotes/origin/develop", start)
+	f.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+	check("the remote has a different main branch", "origin/develop")
+	f.git("checkout", "-q", "--detach")
+	check("detached", "origin/develop")
+	if s := f.load("main"); !s.Detached || s.Branch == "" || len(s.Commits) != 0 {
+		t.Errorf("got %+v", s)
+	}
+	f.git("tag", "-a", "-m", "One", "v1", start)
+	if s := f.load("v1"); s.MergeBase != start || len(s.Commits) != 1 {
+		t.Errorf("tag: got the merge base %s and %d commits", s.MergeBase, len(s.Commits))
+	}
+}

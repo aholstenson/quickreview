@@ -2,10 +2,12 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1257,12 +1259,11 @@ func TestFocusLoadsOnlyChanges(t *testing.T) {
 	a.comment("Round up")
 	loads("own comment", false, focus)
 	loads("ctrl+r", true, func() { a.send(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}) })
-	loads("after ctrl+r", true, focus)
-	loads("no change again", false, focus)
+	loads("after ctrl+r", false, focus)
 
 	// ctrl+r during the check must not get lost.
 	loads("ctrl+r during the check", true, func() {
-		check := a.refreshChanged()
+		check := a.check(false)
 		a.send(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 		a.run(check)
 	})
@@ -1286,4 +1287,381 @@ func TestFocusLoadsOnlyChanges(t *testing.T) {
 		focus()
 	})
 	a.want("Use a helper")
+}
+
+// steps runs the commands of the first load, and calls each after each part of
+// the outline.
+func (a *app) steps(each func()) {
+	a.t.Helper()
+	msg := a.load()()
+	for {
+		o, ok := msg.(outlineMsg)
+		if !ok {
+			break
+		}
+		next := o.next
+		o.next = nil
+		a.send(o)
+		each()
+		msg = next()
+	}
+	a.send(msg)
+}
+
+// reviewFile returns the path of the saved review.
+func (a *app) reviewFile() string {
+	a.t.Helper()
+	found, err := filepath.Glob(filepath.Join(a.dir, ".git/quickreview/branch-*.json"))
+	if err != nil || len(found) != 1 {
+		a.t.Fatalf("got the files %v, %v", found, err)
+	}
+	return found[0]
+}
+
+// again is the program before its first load, on the branch of a.
+func (a *app) again() *app {
+	a.t.Helper()
+	repo, err := git.Open(context.Background(), a.dir)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	b := &app{t: a.t, dir: a.dir, Model: New(context.Background(), repo, Options{Theme: "dark"})}
+	b.steadyCursor = true
+	b.after = func(time.Duration, tea.Msg) tea.Cmd { return nil }
+	b.send(tea.WindowSizeMsg{Width: a.width, Height: a.height})
+	return b
+}
+
+// outline returns the first parts of the branch that a shows.
+func (a *app) outline(detail git.Detail) outlineMsg {
+	s := *a.snap
+	s.Detail = detail
+	bare := func(files []diff.File) []diff.File {
+		out := slices.Clone(files)
+		for i := range out {
+			out[i].Hunks = nil
+		}
+		return out
+	}
+	s.All, s.Committed, s.Work = bare(s.All), nil, bare(s.Work)
+	if detail == git.DetailCommits {
+		s.All, s.Work = nil, nil
+	}
+	return outlineMsg{snap: &s, docs: newDocuments(&s), store: a.store}
+}
+
+func TestOutlineKeepsPlaces(t *testing.T) {
+	t.Parallel()
+	for _, top := range []bool{false, true} {
+		a := newApp(t, 144, 60)
+		a.comment("Look here")
+		b := a.again()
+		b.settings.TopPanel = top
+		b.send(a.outline(git.DetailCommits))
+		b.want("feat/rate-limit  compared with  main", "reading the changes…")
+		if !top {
+			b.want("Use limiter in the server")
+		}
+		b.wantNot("No changes", "No changed files", "nothing uncommitted", "0 files", "Files 0")
+		b.send(a.outline(git.DetailFiles))
+		b.want("4 files  reading the changes…", "● uncommitted shown", "Reading the changes…", "middleware.go")
+		b.wantNot("Empty file", "No changes", "0 of 4", "+0")
+		names := []string{"limits.md", "Use limiter in the server", "1 open"}
+		if top {
+			names = names[:1]
+		}
+		before := map[string][2]int{}
+		for _, n := range names {
+			x, y := b.locate(n)
+			before[n] = [2]int{x, y}
+		}
+		b.run(b.load())
+		if b.partial() || b.doc.partial {
+			t.Fatal("the diff is not there")
+		}
+		for _, n := range names {
+			if x, y := b.locate(n); before[n] != [2]int{x, y} {
+				t.Errorf("top panel %v: %q moved from %v to %v", top, n, before[n], [2]int{x, y})
+			}
+		}
+		if b.cursor != 0 || b.top != 0 {
+			t.Errorf("cursor %d, top %d", b.cursor, b.top)
+		}
+	}
+}
+
+func TestOutlineKeys(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 20)
+	a.comment("Look here")
+	raw, err := os.ReadFile(a.reviewFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, focus := range []string{"1", "2", "3", "4"} {
+		b := a.again()
+		b.send(a.outline(git.DetailCommits))
+		all := []string{"space", "c", "f", "C", "R", "e", "r", "x", "u", "b", "y", "p", "d", "D", "n", "N", "v", "J", "K", "H", "enter", "j", "k", "G", "g", "right", "left", "ctrl+d", "/", "esc", "tab"}
+		b.keys(append([]string{focus}, all...)...)
+		b.send(a.outline(git.DetailFiles))
+		b.keys(append([]string{focus}, all...)...)
+		for y := range b.height {
+			b.send(tea.MouseClickMsg{X: 90, Y: y, Button: tea.MouseLeft})
+			b.send(tea.MouseReleaseMsg{X: 90, Y: y, Button: tea.MouseLeft})
+			b.send(tea.MouseWheelMsg{X: 90, Y: y, Button: tea.MouseWheelDown})
+			b.View()
+			if b.mode != modeNormal && b.mode != modeHelp {
+				t.Fatalf("a click in row %d opened mode %d", y, b.mode)
+			}
+			b.mode = modeNormal
+		}
+	}
+	if now, _ := os.ReadFile(a.reviewFile()); string(now) != string(raw) {
+		t.Errorf("a key changed the review:\n%s", now)
+	}
+
+	// The diff opens at the file that the user selects.
+	b := a.again()
+	b.send(a.outline(git.DetailFiles))
+	b.keys("1", "/")
+	b.typed("middle")
+	b.keys("enter")
+	b.send(b.load()())
+	if f := b.doc.files[b.currentFile()]; f.Path != "internal/server/middleware.go" || b.rows.rows[b.top].kind != rowFile {
+		t.Errorf("the diff is at %s, row %d", f.Path, b.top)
+	}
+
+	// A commit opens before the rest of the diff is there.
+	b = a.again()
+	b.send(a.outline(git.DetailFiles))
+	b.keys("2", "j", "j")
+	b.want("Use limiter in the server", "2 in commit")
+	b.keys("4", "j", "j", "j")
+	line := b.cursor
+	b.send(b.load()())
+	if b.doc.commit == nil || b.cursor != line {
+		t.Errorf("the cursor moved from %d to %d", line, b.cursor)
+	}
+}
+
+func TestOutlineThenError(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 30)
+	b := a.again()
+	b.send(a.outline(git.DetailFiles))
+	b.keys("2", "j", "/")
+	b.loading = true
+	b.send(loadedMsg{err: errors.New("the disk is gone")})
+	b.want("Cannot show the changes", "the disk is gone")
+	b.keys("j", "ctrl+r")
+	b.send(tea.FocusMsg{})
+	b.want("4 files")
+}
+
+func TestFirstLoadHasAllParts(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 30)
+	b := a.again()
+	b.steps(func() {
+		b.want("feat/rate-limit", "reading the changes…")
+		b.keys("1", "j")
+	})
+	b.want("0 of 4 viewed")
+}
+
+// watched is a program that is past its first check, with files that did not
+// change recently.
+func watched(t *testing.T) (a *app, tick func() bool) {
+	t.Helper()
+	a = newApp(t, 144, 60)
+	time.Sleep(2200 * time.Millisecond)
+	a.send(tea.FocusMsg{})
+	return a, func() bool {
+		before := a.snap
+		a.send(tickMsg{a.watch.tick})
+		if a.loading {
+			t.Error("the load did not end")
+		}
+		return a.snap != before
+	}
+}
+
+func TestScheduledChecks(t *testing.T) {
+	t.Parallel()
+	a, tick := watched(t)
+	a.send(tea.WindowSizeMsg{Width: 144, Height: 24})
+	if tick() || tick() {
+		t.Error("a check without a change must not load")
+	}
+	a.goTo("Retry-After")
+	screenY := a.cursor - a.top
+	edited := strings.Replace(middlewareWork, "package server\n", "package server\n\n// One more line.\n", 1)
+	a.write("internal/server/middleware.go", edited)
+	if tick() || tick() {
+		t.Error("the load must wait until the files stay the same")
+	}
+	time.Sleep(2200 * time.Millisecond)
+	if !tick() {
+		t.Error("the changes are not on the screen")
+	}
+	if l := a.lineAtCursor(); !strings.Contains(l, "Retry-After") || a.cursor-a.top != screenY {
+		t.Errorf("the cursor is on %q, row %d, want row %d", l, a.cursor-a.top, screenY)
+	}
+	a.goTo("One more line.")
+	if tick() {
+		t.Error("the changes are already on the screen")
+	}
+
+	// A commit needs no wait after the second check.
+	a.git("commit", "-q", "-a", "-m", "Say more")
+	first, second := tick(), tick()
+	if first || !second {
+		t.Errorf("loads: %v, %v", first, second)
+	}
+	a.want("Say more")
+
+	// An old tick has no effect.
+	a.write("later.txt", "one\n")
+	seen := a.watch.seen
+	a.send(tickMsg{a.watch.tick - 1})
+	if !a.watch.seen.Looks(seen) {
+		t.Error("an old tick started a check")
+	}
+}
+
+func TestScheduledCheckDoesNotWaitForever(t *testing.T) {
+	t.Parallel()
+	a, tick := watched(t)
+	now := time.Now()
+	a.now = func() time.Time { return now }
+	loads := 0
+	for i := range 11 {
+		a.write("busy.txt", strings.Repeat("x\n", i+1))
+		if tick() {
+			loads++
+		}
+		now = now.Add(2 * time.Second)
+	}
+	if loads != 1 {
+		t.Errorf("got %d loads in 20 seconds", loads)
+	}
+}
+
+func TestScheduledCheckDoesNotDisturb(t *testing.T) {
+	t.Parallel()
+	a, tick := watched(t)
+	a.goTo("Retry-After")
+	a.write("later.txt", "one\n")
+	time.Sleep(2200 * time.Millisecond)
+	tick()
+	for _, open := range []string{"c", "v", "?", "p", "/"} {
+		a.keys(open)
+		if tick() || tick() {
+			t.Errorf("a load ran after %q", open)
+		}
+		a.keys("esc")
+		if open == "p" {
+			a.focus = panelDiff
+		}
+	}
+
+	// The user starts a selection while the load runs.
+	check := a.check(true)
+	msg := check().(checkedMsg)
+	load := a.checked(msg)
+	if load == nil {
+		t.Fatal("the check did not start a load")
+	}
+	a.keys("v")
+	before := a.snap
+	a.send(load())
+	if a.snap != before || a.selection == nil || a.loading {
+		t.Error("the load changed the diff during a selection")
+	}
+	a.keys("esc")
+	if !tick() {
+		t.Error("the changes got lost")
+	}
+	a.want("later.txt")
+}
+
+func TestScheduledCheckAfterError(t *testing.T) {
+	t.Parallel()
+	a, tick := watched(t)
+	a.goTo("Retry-After")
+	a.comment("Look here")
+	path := a.reviewFile()
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tick()
+	tick()
+	if !a.toast.isError {
+		t.Fatal("the load did not fail")
+	}
+	serial := a.toastSerial
+	tick()
+	tick()
+	if a.toastSerial != serial {
+		t.Error("the same error shows again")
+	}
+	if err := os.WriteFile(path, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.git("commit", "-q", "-a", "-m", "After the error")
+	tick()
+	tick()
+	a.want("After the error")
+}
+
+func TestTimeBetweenChecks(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 30)
+	var got time.Duration
+	a.after = func(d time.Duration, _ tea.Msg) tea.Cmd { got = d; return nil }
+	for _, step := range []struct {
+		blurred bool
+		since   time.Time
+		took    time.Duration
+		want    time.Duration
+	}{
+		{false, time.Time{}, 50 * time.Millisecond, 2 * time.Second},
+		{true, time.Time{}, 50 * time.Millisecond, 10 * time.Second},
+		{true, time.Now(), 50 * time.Millisecond, 2 * time.Second},
+		{false, time.Time{}, time.Second, 20 * time.Second},
+	} {
+		a.watch.blurred, a.watch.since, a.watch.took = step.blurred, step.since, step.took
+		if a.nextTick(); got != step.want {
+			t.Errorf("%+v: got %v", step, got)
+		}
+	}
+}
+
+// TestLargeFileStaysOpen changes a large file that the user opened.
+func TestLargeFileStaysOpen(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 30)
+	lines := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "line %d\n", i)
+		}
+		return b.String()
+	}
+	a.write("big.txt", lines(largeFile+100))
+	a.send(tea.FocusMsg{})
+	a.showFile(a.doc.byPath["big.txt"])
+	a.want("folded, enter shows them")
+	a.focus = panelDiff
+	a.keys("enter")
+	a.goTo("line 40")
+	a.write("big.txt", lines(largeFile+200))
+	a.send(tea.FocusMsg{})
+	if l := a.lineAtCursor(); l != "line 40" {
+		t.Errorf("the cursor is on %q", l)
+	}
 }

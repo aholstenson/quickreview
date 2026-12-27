@@ -20,10 +20,18 @@ quickreview develop    # compare with a different branch, tag or commit
 1. Read the diff. All files are in one scrolling view.
 2. Press `c` to comment on a line. Press `v` first to select more than one line. Press `f` to flag a line without text.
 3. Press `y` to copy all open comments. Paste them into your agent.
-4. When the agent is done, go back to quickreview. When the window gets the focus, it looks for changes and reads them. `ctrl+r` always reads everything again.
+4. When the agent is done, go back to quickreview. The new changes are there.
 5. Press `r` on each comment that is done. The next copy does not include resolved comments.
 
 Press `?` to see all keys. The mouse also works: click, drag to select lines, double-click to comment, and scroll.
+
+## New changes
+
+quickreview looks for changes every 2 seconds, and every 10 seconds when a different window has the focus. It shows them when no file changed for 2 seconds. While an agent works without a pause, it shows them every 10 seconds. The line under the cursor stays in place.
+
+The diff does not change while you write a comment, select lines or use a dialog. `ctrl+r` always reads everything again.
+
+## Move through the changes
 
 These keys work from the diff and from all lists:
 
@@ -89,4 +97,4 @@ A comment on code that exists only in an old commit stays with that commit.
 - `--theme light` or `--theme dark` sets the colors. The default follows the background of the terminal.
 - `ctrl+o` in a comment opens `$VISUAL` or `$EDITOR`.
 
-In tmux, set `focus-events on` to read the changes again when you return to the pane. In an SSH session, the terminal must permit programs to write to the clipboard.
+In tmux, set `focus-events on`, so that the changes are there immediately when you return to the pane. In an SSH session, the terminal must permit programs to write to the clipboard.

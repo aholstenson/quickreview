@@ -48,6 +48,9 @@ func (m *Model) press(key string) tea.Cmd {
 	case modeFind:
 		return m.findPress(key)
 	}
+	if m.partial() && !m.outlineKey(key) {
+		return nil
+	}
 	if cmd, ok := m.commonKey(key); ok {
 		return cmd
 	}
@@ -55,6 +58,20 @@ func (m *Model) press(key string) tea.Cmd {
 		return m.diffKey(key)
 	}
 	return m.listKey(key)
+}
+
+// outlineKey is true for the keys that work before the diff is there. They move
+// in the lists. The other keys need the lines of the files.
+func (m *Model) outlineKey(key string) bool {
+	switch key {
+	case "/", "s":
+		return m.focus != panelDiff
+	case "q", "?", "tab", "shift+tab", "1", "2", "3", "4", "L", "+", "=", "-", "_", "esc", "enter",
+		"left", "h", "[", "right", "→", "l", "]", "shift+left", ",", "shift+right", ".",
+		"j", "down", "k", "up", "ctrl+d", "ctrl+u", "pgdown", "ctrl+f", "pgup", "ctrl+b", "g", "home", "G", "end":
+		return m.focus != panelDiff || key != "enter"
+	}
+	return false
 }
 
 func (m *Model) commonKey(key string) (tea.Cmd, bool) {
