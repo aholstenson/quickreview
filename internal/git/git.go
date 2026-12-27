@@ -427,6 +427,7 @@ func (r *Repo) loadDiffs(ctx context.Context, s *Snapshot, tree func() workTree,
 	if s.SinceErr == nil {
 		s.Since, s.SinceErr = r.finishSince(ctx, s, s.Since, s.Work)
 	}
+	r.markGenerated(ctx, s.All, s.Committed, s.Work, s.Since)
 	return ctx.Err()
 }
 
@@ -541,12 +542,15 @@ func (r *Repo) loadUnborn(ctx context.Context, s *Snapshot, all refs, tree workT
 			s.Since, s.SinceErr = r.finishSince(ctx, s, s.Since, s.Work)
 		}
 	}
+	r.markGenerated(ctx, s.All, s.Work, s.Since)
 	return s, ctx.Err()
 }
 
 // CommittedDiff reads the Committed files of a snapshot again.
 func (r *Repo) CommittedDiff(ctx context.Context, s *Snapshot) ([]diff.File, error) {
-	return r.diff(ctx, nil, s.MergeBase, s.Head)
+	files, err := r.diff(ctx, nil, s.MergeBase, s.Head)
+	r.markGenerated(ctx, files)
+	return files, err
 }
 
 // WorkDiff reads the Work files of a snapshot again. The working tree can be
@@ -560,6 +564,7 @@ func (r *Repo) WorkDiff(ctx context.Context, s *Snapshot) ([]diff.File, error) {
 	defer cleanup()
 	files, err := r.diff(ctx, index, s.Head)
 	diff.MarkAll(files)
+	r.markGenerated(ctx, files)
 	return files, err
 }
 
@@ -573,7 +578,9 @@ func (r *Repo) Parent(c Commit) string {
 
 // CommitDiff returns the change that one commit makes to its first parent.
 func (r *Repo) CommitDiff(ctx context.Context, c Commit) ([]diff.File, error) {
-	return r.diff(ctx, nil, r.Parent(c), c.Hash)
+	files, err := r.diff(ctx, nil, r.Parent(c), c.Hash)
+	r.markGenerated(ctx, files)
+	return files, err
 }
 
 func (r *Repo) diff(ctx context.Context, c *command, revs ...string) ([]diff.File, error) {

@@ -152,5 +152,7 @@ func (r *Repo) SinceDiff(ctx context.Context, s *Snapshot) ([]diff.File, error) 
 	if err := cmp.Or(filesErr, workErr); err != nil {
 		return nil, err
 	}
-	return r.finishSince(ctx, s, files, work)
+	files, err := r.finishSince(ctx, s, files, work)
+	r.markGenerated(ctx, files)
+	return files, err
 }

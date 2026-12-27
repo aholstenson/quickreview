@@ -646,7 +646,11 @@ func fileNotices(f *docFile, folded bool) []string {
 	case len(f.Hunks) == 0 && len(f.orig.Hunks) > 0:
 		out = append(out, "Only whitespace changes, w shows them")
 	case folded && len(f.Hunks) > 0:
-		out = append(out, plural(f.added+f.removed, "changed line")+" folded, enter shows them")
+		text := plural(f.added+f.removed, "changed line") + " folded, enter shows them"
+		if f.Generated {
+			text = "Generated file, " + text
+		}
+		out = append(out, text)
 	}
 	return out
 }

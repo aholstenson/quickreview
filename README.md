@@ -196,6 +196,19 @@ The line under your cursor stays in place during an update. The diff does not up
 
 When code moves, comments move with it. When the code for a comment changes, the comment becomes outdated, shows the old code, and stays open until you resolve it. A comment on code that exists only in an old commit stays on that commit.
 
+## Generated files
+
+Lockfiles, such as `package-lock.json`, `Cargo.lock` and `go.sum`, and other generated files start folded. Move to the file and press `enter` to show its changes. The file then stays open when the diff updates.
+
+`quickreview` reads the `linguist-generated` attribute, the same as GitHub. Set it in `.gitattributes` to select which files start folded:
+
+```gitattributes
+# Fold the files in this folder.
+gen/** linguist-generated
+# Show this lockfile.
+go.sum -linguist-generated
+```
+
 ## Viewed files
 
 Press `space` to mark a file as viewed and fold it. The viewed mark clears automatically if the change in that file changes. Press `S` to read only the new part of such a file.

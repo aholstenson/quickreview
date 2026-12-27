@@ -70,6 +70,8 @@ type File struct {
 	Hunks            []Hunk
 	// Uncommitted is true when the working tree changes this file.
 	Uncommitted bool
+	// Generated is true for a file that a tool writes, for example a lockfile.
+	Generated bool
 }
 
 // Stats returns the number of added and removed lines, and how many of these

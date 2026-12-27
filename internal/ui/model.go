@@ -709,7 +709,7 @@ func (m *Model) setDocument(d *document) {
 }
 
 // keepOpen keeps the open files open when their changes are different after a
-// load. Without this, a large file folds while the user reads it.
+// load. Without this, a large or generated file folds while the user reads it.
 func (m *Model) keepOpen(old, d *document) {
 	if old == nil || old == d || old.partial || old.whole != d.whole || old.since != d.since || old.commit != d.commit {
 		return
@@ -782,7 +782,7 @@ func (m *Model) isFolded(f *docFile) bool {
 	if v, ok := m.folded[f.fingerprint]; ok {
 		return v
 	}
-	return m.isViewed(f) || f.added+f.removed > largeFile
+	return m.isViewed(f) || f.Generated || f.added+f.removed > largeFile
 }
 
 func (m *Model) isViewed(f *docFile) bool {
