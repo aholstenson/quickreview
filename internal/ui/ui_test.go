@@ -365,7 +365,7 @@ func TestCommentRoundTrip(t *testing.T) {
 	a.keys("H")
 	a.wantNot("✓ Resolved")
 	d := a.markdown()
-	if d.Count != 2 || strings.Contains(d.Text, "Round up.") || !strings.Contains(d.Text, "### Lines 25–27\n\n```go\nif k :=") {
+	if d.Count != 2 || strings.Contains(d.Text, "Round up.") || !strings.Contains(d.Text, "At `internal/server/middleware.go` around lines 25-27: Trim the key.\n") {
 		t.Errorf("bad Markdown:\n%s", d.Text)
 	}
 }
@@ -423,7 +423,7 @@ func TestFileAndReviewComments(t *testing.T) {
 		t.Error("R must edit the review comment that exists")
 	}
 	a.keys("esc", "p")
-	a.want("Review as Markdown", "# Review of `feat/rate-limit`", "Uncommitted changes are included.")
+	a.want("Review as Markdown", "Good split", "In `config/default.yaml`: Explain this file")
 	a.keys("esc")
 	a.wantNot("Review as Markdown")
 }
@@ -481,7 +481,7 @@ func TestCommentOnLineThatExistsOnlyInCommit(t *testing.T) {
 		t.Error("enter must open the commit of the comment")
 	}
 	a.want("Comment  line 5")
-	if d := a.markdown(); !strings.Contains(d.Text, "### Line 5 (in commit ") {
+	if d := a.markdown(); !strings.Contains(d.Text, "` around line 5, in commit ") {
 		t.Errorf("bad Markdown:\n%s", d.Text)
 	}
 }

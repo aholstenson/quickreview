@@ -37,9 +37,8 @@ func (m *Model) markdown() review.Document {
 		short[c.Hash] = c.Short
 	}
 	return review.Markdown(m.store.Data.Comments, review.Options{
-		Branch: m.snap.Branch, Base: m.snap.Base,
-		Uncommitted: len(m.snap.Work) > 0,
-		Language:    highlight.Language,
+		Files:    m.snap.All,
+		Language: highlight.Language,
 		ShortHash: func(h string) string {
 			if s := short[h]; s != "" {
 				return s
@@ -63,6 +62,11 @@ func (m *Model) buildPreview() {
 		return
 	}
 	d := m.markdown()
+	if d.Count == 0 {
+		none := previewLine{spans: []highlight.Span{{Text: "There are no open comments. c adds one."}}, faint: true}
+		m.preview = previewState{lines: []previewLine{none}}
+		return
+	}
 	width := max(m.layout().diff.w-4, 10)
 	p := previewState{start: map[string]int{}, count: d.Count, top: m.preview.top}
 	source := strings.Split(strings.TrimSuffix(d.Text, "\n"), "\n")

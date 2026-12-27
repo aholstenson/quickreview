@@ -49,6 +49,20 @@ Press `/` or `s` and type. It works on the panel that has the focus, so press `1
 
 `enter` keeps the filter or the search, and `esc` clears it. The case is important only when you type a capital letter.
 
+## The copied text
+
+`y` copies the open comments, and `p` shows this text first. The agent has the files, so each comment has only its place and your text:
+
+```
+Add a test for two clients behind the same proxy.
+
+In `docs/limits.md`: Explain the default limit.
+
+At `internal/server/middleware.go` around lines 25-27: Trim the key.
+```
+
+The code is also in the text when the agent cannot find it in the files: code that was removed, code that changed after the comment, and code that exists only in an old commit. A flag without text says "Check this."
+
 ## What the diff contains
 
 The diff starts at the commit where your branch left the base branch, and ends at the files on your disk.

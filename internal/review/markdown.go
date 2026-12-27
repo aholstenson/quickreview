@@ -16,11 +16,10 @@ type Document struct {
 	Lines map[string]int
 }
 
-// Options describes the review in the Markdown header.
+// Options has the data that is not in the comments.
 type Options struct {
-	Branch, Base string
-	// Uncommitted is true when the branch has uncommitted changes.
-	Uncommitted bool
+	// Files is the diff from the merge base to the working tree.
+	Files []diff.File
 	// Language returns the name for a code block, for example "go".
 	Language func(path string) string
 	// ShortHash makes a commit hash shorter.
@@ -28,60 +27,106 @@ type Options struct {
 }
 
 // Markdown writes the open comments. Resolved comments are not included.
+//
+// The text is for a reader that has the files. It contains code only when the
+// reader cannot find this code in the working tree.
 func Markdown(comments []Comment, o Options) Document {
 	open := slices.DeleteFunc(slices.Clone(comments), func(c Comment) bool { return c.Resolved })
 	slices.SortStableFunc(open, func(a, b Comment) int { return Less(&a, &b) })
 	d := Document{Count: len(open), Lines: map[string]int{}}
 	var b builder
-	b.block("# Review of " + code(o.Branch))
-	note := "Compared with " + code(o.Base) + "."
-	if o.Uncommitted {
-		note += " Uncommitted changes are included."
-	}
-	b.block(note)
-	path := ""
 	for i := range open {
 		c := &open[i]
-		if c.Path != path {
-			path = c.Path
-			b.block("## " + code(path))
-		}
 		d.Lines[c.ID] = b.lines
-		if c.OnReview() || !c.OnLines() {
-			b.block(strings.TrimSpace(c.Body))
-			continue
-		}
-		b.block("### " + heading(c, o))
-		if c.Outdated {
-			b.block("The code changed after this comment. This was the code:")
-		}
-		b.block(codeBlock(c, o))
+		text := strings.TrimSpace(c.Body)
 		if c.IsFlag() {
-			b.block("Flagged. Check this " + map[bool]string{true: "line.", false: "code."}[c.Start == c.End])
-		} else {
-			b.block(strings.TrimSpace(c.Body))
+			text = "Check this."
 		}
+		if where := location(c, o); where != "" {
+			separator := " "
+			if startsBlock(text) {
+				separator = "\n\n"
+			}
+			text = where + ":" + separator + text
+		}
+		if c.OnLines() && (c.Outdated || c.Commit != "" || c.hasRemoved()) {
+			text += "\n" + codeBlock(c, o)
+		}
+		b.block(text)
 	}
 	d.Text = b.String()
 	return d
 }
 
-func heading(c *Comment, o Options) string {
-	s := c.Where()
-	s = strings.ToUpper(s[:1]) + s[1:]
-	var notes []string
+// location describes the place of a comment, for example "At `a.go` around
+// lines 6-12". It is empty for the whole review.
+func location(c *Comment, o Options) string {
+	if c.OnReview() {
+		return ""
+	}
+	if !c.OnLines() {
+		return "In " + code(c.Path)
+	}
+	start, end := c.Start, c.End
+	if c.Side == Old && c.Commit == "" && !c.Outdated {
+		start = c.removedAt(o.Files)
+		end = start
+	}
+	s := "At " + code(c.Path)
+	switch {
+	case start == 0:
+	case start == end:
+		s += fmt.Sprintf(" around line %d", start)
+	default:
+		s += fmt.Sprintf(" around lines %d-%d", start, end)
+	}
 	if c.Commit != "" {
-		notes = append(notes, "in commit "+o.ShortHash(c.Commit))
+		s += ", in commit " + o.ShortHash(c.Commit)
+	}
+	if c.Side == Old {
+		s += ", on removed code"
 	}
 	if c.Outdated {
-		notes = append(notes, "outdated")
-	} else if c.Uncommitted {
-		notes = append(notes, "uncommitted")
-	}
-	if len(notes) > 0 {
-		s += " (" + strings.Join(notes, ", ") + ")"
+		s += ", on code that changed after this comment"
 	}
 	return s
+}
+
+// removedAt returns the line of the new file where removed code was, or 0 when
+// the file does not exist now.
+func (c *Comment) removedAt(files []diff.File) int {
+	for i := range files {
+		f := &files[i]
+		if f.Path != c.Path {
+			continue
+		}
+		if f.Status == diff.StatusDeleted {
+			return 0
+		}
+		for _, h := range f.Hunks {
+			next := max(h.NewStart, 1)
+			for _, l := range h.Lines {
+				if l.New > 0 {
+					next = l.New + 1
+				}
+				if l.Kind == diff.Removed && l.Old == c.Start {
+					return next
+				}
+			}
+		}
+	}
+	return c.Start
+}
+
+// startsBlock is true for text that must be at the start of a line, for example
+// a list or a code block.
+func startsBlock(s string) bool {
+	for _, mark := range []string{"```", "~~~", "- ", "* ", "+ ", "> ", "#", "|", "1. ", "1) "} {
+		if strings.HasPrefix(s, mark) {
+			return true
+		}
+	}
+	return false
 }
 
 // codeBlock writes the code as a diff when it contains removed lines.
@@ -102,16 +147,16 @@ func (c *Comment) hasRemoved() bool {
 	return slices.ContainsFunc(c.Excerpt, func(l ExcerptLine) bool { return l.Kind == string(diff.Removed) })
 }
 
-// ExcerptText returns the code of the comment. When it contains removed lines,
-// each line starts with its diff sign. In all other cases the common indent is
-// removed.
+// ExcerptText returns the code of the comment without the common indent. When it
+// contains removed lines, each line starts with its diff sign.
 func (c *Comment) ExcerptText() []string {
 	lines := make([]string, len(c.Excerpt))
 	for i, l := range c.Excerpt {
 		lines[i] = trimCR(l.Text)
 	}
+	lines = dedent(lines)
 	if !c.hasRemoved() {
-		return dedent(lines)
+		return lines
 	}
 	for i, l := range c.Excerpt {
 		lines[i] = l.Kind + lines[i]

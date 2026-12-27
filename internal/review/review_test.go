@@ -3,6 +3,7 @@ package review
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -148,22 +149,58 @@ func TestMarkdown(t *testing.T) {
 	inner := OnDiffLines(&files[0], 0, 2, 3)
 	inner.Body, inner.Uncommitted, inner.Start, inner.End = "Join these.", true, 9, 10
 	all := Comment{ID: NewID(), Body: "Add a test."}
-	doc := Markdown([]Comment{flag, mixed, done, inner, all}, Options{
-		Branch: "work", Base: "main", Uncommitted: true, Language: func(string) string { return "go" },
-	})
-	want := "# Review of `work`\n\nCompared with `main`. Uncommitted changes are included.\n\nAdd a test.\n\n" +
-		"## `a.go`\n\n### Line 2\n\n```diff\n-\told()\n+\tfirst()\n```\n\nWhy this change?\n\n" +
-		"### Line 6\n\n```go\nfunc b() {\n```\n\nFlagged. Check this line.\n\n" +
-		"### Lines 9–10 (uncommitted)\n\n```go\nfirst()\nsecond()\n```\n\nJoin these.\n"
+	file := Comment{ID: NewID(), Path: "a.go", Body: "- One\n- Two"}
+	doc := Markdown([]Comment{flag, mixed, done, inner, all, file}, Options{Files: files})
+	want := "Add a test.\n\n" +
+		"In `a.go`:\n\n- One\n- Two\n\n" +
+		"At `a.go` around line 2: Why this change?\n```diff\n-old()\n+first()\n```\n\n" +
+		"At `a.go` around line 6: Check this.\n\n" +
+		"At `a.go` around lines 9-10: Join these.\n"
 	if doc.Text != want {
 		t.Errorf("got:\n%s\nwant:\n%s", doc.Text, want)
 	}
-	if doc.Count != 4 {
+	if doc.Count != 5 {
 		t.Errorf("got %d comments", doc.Count)
 	}
 	lines := strings.Split(doc.Text, "\n")
-	if got := lines[doc.Lines[inner.ID]]; got != "### Lines 9–10 (uncommitted)" {
+	if got := lines[doc.Lines[inner.ID]]; got != "At `a.go` around lines 9-10: Join these." {
 		t.Errorf("the line index points to %q", got)
+	}
+}
+
+func TestMarkdownKeepsCodeThatIsGone(t *testing.T) {
+	files := parse(t, patch)
+	options := Options{
+		Files:     files,
+		Language:  func(string) string { return "go" },
+		ShortHash: func(h string) string { return h[:3] },
+	}
+	outdated := OnDiffLines(&files[0], 0, 3, 3)
+	outdated.Body, outdated.Outdated = "Round up.", true
+	commit := OnDiffLines(&files[0], 0, 3, 3)
+	commit.Body, commit.Commit = "Too low.", "abcdef"
+	removed := OnDiffLines(&files[0], 0, 1, 1)
+	removed.Body = "Why?"
+	moved := slices.Clone(files)
+	moved[0].Hunks = []diff.Hunk{{OldStart: 2, NewStart: 40, Lines: []diff.Line{
+		{Kind: diff.Context, Text: "x", Old: 1, New: 40}, {Kind: diff.Removed, Text: "\told()", Old: removed.Start},
+	}}}
+	deleted := slices.Clone(files)
+	deleted[0].Status = diff.StatusDeleted
+	for _, c := range []struct {
+		comment Comment
+		files   []diff.File
+		want    string
+	}{
+		{outdated, files, "At `a.go` around line 3, on code that changed after this comment: Round up.\n```go\nsecond()\n```\n"},
+		{commit, files, "At `a.go` around line 3, in commit abc: Too low.\n```go\nsecond()\n```\n"},
+		{removed, moved, "At `a.go` around line 41, on removed code: Why?\n```diff\n-old()\n```\n"},
+		{removed, deleted, "At `a.go`, on removed code: Why?\n```diff\n-old()\n```\n"},
+	} {
+		options.Files = c.files
+		if got := Markdown([]Comment{c.comment}, options).Text; got != c.want {
+			t.Errorf("got:\n%s\nwant:\n%s", got, c.want)
+		}
 	}
 }
 
