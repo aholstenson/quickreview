@@ -175,7 +175,8 @@ func (a *app) keys(keys ...string) {
 	special := map[string]tea.KeyPressMsg{
 		"enter": {Code: tea.KeyEnter}, "esc": {Code: tea.KeyEscape}, "tab": {Code: tea.KeyTab},
 		"space": {Code: tea.KeySpace, Text: " "}, "ctrl+s": {Code: 's', Mod: tea.ModCtrl},
-		"ctrl+d": {Code: 'd', Mod: tea.ModCtrl}, "down": {Code: tea.KeyDown},
+		"ctrl+d": {Code: 'd', Mod: tea.ModCtrl}, "down": {Code: tea.KeyDown}, "up": {Code: tea.KeyUp},
+		"backspace": {Code: tea.KeyBackspace},
 	}
 	for _, k := range keys {
 		msg, ok := special[k]
@@ -184,6 +185,18 @@ func (a *app) keys(keys ...string) {
 		}
 		a.send(msg)
 		a.View()
+	}
+}
+
+// typed presses the key for each letter.
+func (a *app) typed(text string) {
+	a.t.Helper()
+	for _, r := range text {
+		if r == ' ' {
+			a.keys("space")
+		} else {
+			a.keys(string(r))
+		}
 	}
 }
 
@@ -265,7 +278,7 @@ func (a *app) comment(text string) {
 	}
 }
 
-func (a *app) find(text string) (x, y int) {
+func (a *app) locate(text string) (x, y int) {
 	a.t.Helper()
 	for y, line := range strings.Split(a.screen(), "\n") {
 		if i := strings.Index(line, text); i >= 0 {
@@ -278,7 +291,7 @@ func (a *app) find(text string) (x, y int) {
 
 func (a *app) click(text string) {
 	a.t.Helper()
-	x, y := a.find(text)
+	x, y := a.locate(text)
 	a.send(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 	a.send(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft})
 	// The next click is not part of a double click.
@@ -289,7 +302,7 @@ func TestFirstScreen(t *testing.T) {
 	t.Parallel()
 	a := newApp(t, 144, 60)
 	a.want("feat/rate-limit  compared with  main", "● uncommitted shown", "4 files",
-		"0 of 4 viewed  1 ", "2 ahead  2", "0 open  3", "space: mark viewed  4", "Uncommitted, 2 files", "Use limiter in the server",
+		"0 of 4 viewed  1 ", "2 ahead  2", "0 open  3", "Uncommitted, 2 files", "Use limiter in the server",
 		"internal/server/middleware.go  +15 −4  ● 2 lines uncommitted", retryLine+"   uncommitted")
 	if a.cursor != 0 || a.top != 0 {
 		t.Errorf("cursor %d, top %d", a.cursor, a.top)
@@ -474,7 +487,7 @@ func TestMouseDragSelectsLines(t *testing.T) {
 	t.Parallel()
 	a := newApp(t, 144, 60)
 	a.goTo("X-API-Key")
-	x, y := a.find(`if k := r.Header`)
+	x, y := a.locate(`if k := r.Header`)
 	a.send(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 	a.send(tea.MouseMotionMsg{X: x, Y: y + 1, Button: tea.MouseLeft})
 	a.send(tea.MouseMotionMsg{X: x, Y: y + 2, Button: tea.MouseLeft})
@@ -495,7 +508,7 @@ func TestMouseClicks(t *testing.T) {
 		t.Error("a click on a commit must show it")
 	}
 	a.click("Every change on the branch")
-	x, y := a.find("path: ./data")
+	x, y := a.locate("path: ./data")
 	for range 2 {
 		a.send(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 	}
@@ -506,7 +519,7 @@ func TestTopPanel(t *testing.T) {
 	t.Parallel()
 	a := newApp(t, 144, 40)
 	a.keys("L")
-	a.want("Files 4  1 ", "Commits 2  2 ", "Comments 0  3 ", "space: mark viewed  4", "internal/throttle/throttle.go", "All commits")
+	a.want("Files 4  1 ", "Commits 2  2 ", "Comments 0  3 ", "internal/throttle/throttle.go", "All commits")
 	a.click("Commits 2  2 ")
 	a.want("Every change on the branch")
 	a.keys("j", "j")
@@ -547,6 +560,220 @@ func TestPanelKeys(t *testing.T) {
 	}
 }
 
+func (a *app) lineAtCursor() string {
+	r := a.rows.rows[a.cursor]
+	if r.kind != rowLine {
+		return ""
+	}
+	return a.doc.files[r.file].Hunks[r.hunk].Lines[r.line].Text
+}
+
+func TestFilterFiles(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	want := a.headings()
+	a.keys("1", "/")
+	a.typed("server .GO")
+	a.want("Files  /server .GO", "No match")
+	a.keys("backspace", "backspace")
+	a.typed("go")
+	a.want("Files  /server .go", "1 of 4", "middleware.go")
+	a.wantNot("M default.yaml", "D throttle.go")
+	if got := a.headings(); got != want {
+		t.Errorf("the headings moved from %v to %v", want, got)
+	}
+	a.keys("enter")
+	if f := a.doc.files[a.currentFile()].Path; f != "internal/server/middleware.go" || a.focus != panelFiles {
+		t.Errorf("enter selected %s", f)
+	}
+
+	// The first letter replaces the last text.
+	a.keys("/")
+	a.typed("e")
+	a.want("Files  /e", "3 of 4")
+	a.typed("rot")
+	a.keys("esc")
+	a.want("0 of 4 viewed", "M default.yaml", "D throttle.go")
+}
+
+func TestFilterLimitsFileKeys(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	path := func() string { return a.doc.files[a.currentFile()].Path }
+	a.keys("1", "/")
+	a.typed("t")
+	a.want("4 of 4")
+	a.typed("er")
+	a.want("2 of 4")
+	a.keys("down", "down", "enter")
+	if path() != "internal/throttle/throttle.go" {
+		t.Errorf("the file is %s", path())
+	}
+	a.keys("k")
+	if path() != "internal/server/middleware.go" {
+		t.Errorf("the file is %s", path())
+	}
+	first := path()
+	a.keys("4", "]")
+	if path() != "internal/throttle/throttle.go" {
+		t.Errorf("] went to %s", path())
+	}
+	a.keys("[")
+	if path() != first {
+		t.Errorf("[ went to %s, want %s", path(), first)
+	}
+}
+
+func TestFilterCommits(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.keys("2", "/")
+	a.typed("limits")
+	a.want("Commits  /limits", "1 of 4", "Read limits from config")
+	a.wantNot("Use limiter in the server", "Every change on the branch")
+	a.keys("enter")
+	if a.doc.commit == nil || a.doc.commit.Subject != "Read limits from config" {
+		t.Error("enter must show the commit")
+	}
+	hash := a.doc.commit.Hash
+	a.keys("esc")
+	a.want("Use limiter in the server", "2 ahead")
+	a.keys("esc")
+	if !a.doc.whole {
+		t.Error("the second esc must show all commits")
+	}
+	a.keys("/")
+	a.typed(hash[:6])
+	a.want("1 of 4", "Read limits from config")
+}
+
+func TestFilterComments(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.goTo("Retry-After")
+	a.comment("Round up")
+	a.goTo("X-API-Key")
+	a.comment("Trim the key")
+	a.keys("3", "/")
+	a.typed("trim")
+	a.want("Comments  /trim", "1 of 2")
+	a.keys("enter", "r")
+	if c := a.commentItems(); c[0].Resolved == c[1].Resolved {
+		t.Error("r must resolve the comment that the filter shows")
+	}
+	a.keys("/")
+	a.typed("nothing")
+	a.keys("enter", "r")
+	a.want("No comment here")
+}
+
+func TestSearchText(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 30)
+	cursor, top := a.cursor, a.top
+	a.keys("/")
+	a.typed("LIMIT")
+	a.want("/LIMIT", "no match")
+	for range 5 {
+		a.keys("backspace")
+	}
+	a.typed("ratelimit")
+	a.want("/ratelimit", "1 of 2")
+	if !strings.Contains(a.lineAtCursor(), "internal/ratelimit") {
+		t.Errorf("the cursor is on %q", a.lineAtCursor())
+	}
+	a.keys("esc")
+	if a.cursor != cursor || a.top != top {
+		t.Errorf("esc went to %d, %d", a.cursor, a.top)
+	}
+	a.wantNot("  /ratelimit")
+
+	a.keys("/")
+	a.typed("ratelimit")
+	a.keys("enter", "n")
+	a.want("2 of 2")
+	a.keys("n")
+	a.want("1 of 2")
+	a.keys("N")
+	a.want("2 of 2")
+	a.keys("j")
+	a.want("2 lines")
+
+	// A comment does not end the search.
+	a.keys("n", "c")
+	a.send(tea.PasteMsg{Content: "Check this"})
+	a.keys("ctrl+s", "n")
+	a.want("Check this", " of 2")
+	a.keys("esc")
+	a.wantNot("  /ratelimit")
+	a.keys("n")
+	if r := a.rows.rows[a.cursor]; r.kind != rowNote {
+		t.Error("without a search, n must go to the next comment")
+	}
+}
+
+func TestSearchOpensFoldedFiles(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	folded := func() bool { return a.isFolded(a.doc.files[0]) }
+	a.keys("space")
+	if !folded() {
+		t.Fatal("a viewed file must be folded")
+	}
+	a.keys("/")
+	a.typed("per_minute")
+	a.want("1 of 1", "per_minute: 120")
+	a.keys("esc")
+	if !folded() {
+		t.Error("esc must fold the file again")
+	}
+	a.keys("/")
+	a.typed("limits")
+	a.keys("enter")
+	for range a.find.matches {
+		if a.doc.files[a.currentFile()].Path != "config/default.yaml" {
+			break
+		}
+		a.keys("n")
+	}
+	if !folded() {
+		t.Error("the file must fold when the search leaves it")
+	}
+}
+
+func TestSearchStaysAfterReload(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, 144, 60)
+	a.keys("/")
+	a.typed("retry-after")
+	a.want("1 of 1")
+	a.write("docs/limits.md", "# Limits\nRetry-After is in seconds.\n")
+	a.send(tea.FocusMsg{})
+	a.want("2 of 2")
+	a.keys("enter", "n")
+	a.want("1 of 2", "Retry-After is in seconds.")
+}
+
+func TestFinder(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		find, text string
+		start, end int
+	}{
+		{"retry", "w.Retry", 2, 7},
+		{"Retry", "w.retry", -1, -1},
+		{"é", "CAFÉ", 3, 5},
+		{"ab", "aab", 1, 3},
+		{"[a", "x{a[A", 3, 5},
+		{"", "text", -1, -1},
+		{"long", "lon", -1, -1},
+	} {
+		if start, end := newFinder(c.find).next(c.text, 0); start != c.start || end != c.end {
+			t.Errorf("%q in %q is at %d to %d, want %d to %d", c.find, c.text, start, end, c.start, c.end)
+		}
+	}
+}
+
 func TestSizes(t *testing.T) {
 	t.Parallel()
 	a := newApp(t, 144, 60)
@@ -555,7 +782,7 @@ func TestSizes(t *testing.T) {
 	a.keys("e")
 	for _, size := range [][2]int{{1, 1}, {20, 5}, {40, 10}, {60, 20}, {99, 24}, {300, 90}} {
 		a.send(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, k := range []string{"", "esc", "?", "esc", "p", "j", "esc", "L", "G", "g", "n", "b", "esc", "3", "2", "1", "4"} {
+		for _, k := range []string{"", "esc", "?", "esc", "p", "j", "esc", "/", "e", "enter", "1", "/", "g", "enter", "4", "L", "G", "g", "n", "b", "esc", "3", "2", "1", "4"} {
 			if k != "" {
 				a.keys(k)
 			}
@@ -684,7 +911,7 @@ func (a *app) headings() [3]int {
 	a.t.Helper()
 	var out [3]int
 	for i, title := range []string{"  Files  ", "  Commits  ", "  Comments  "} {
-		_, out[i] = a.find(title)
+		_, out[i] = a.locate(title)
 	}
 	return out
 }
@@ -747,7 +974,7 @@ func TestManyCommitsAndFiles(t *testing.T) {
 	}
 	a.lists[panelFiles].top += 4
 	a.draw()
-	_, y := a.find("  Files  ")
+	_, y := a.locate("  Files  ")
 	first := strings.Split(a.screen(), "\n")[y+1]
 	if !strings.HasPrefix(first, "  many/d0") {
 		t.Errorf("the first row of the list is %q, want a folder", first)

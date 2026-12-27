@@ -108,6 +108,10 @@ func (m *Model) click(x, y int) tea.Cmd {
 		}
 		return nil
 	}
+	if m.mode == modeFind && y != m.height-1 {
+		// A click outside the key hints keeps the text.
+		m.mode = modeNormal
+	}
 	// The last area is on top.
 	for i := len(m.hits) - 1; i >= 0; i-- {
 		if m.hits[i].area.contains(x, y) {

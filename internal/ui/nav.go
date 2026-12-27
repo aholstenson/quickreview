@@ -385,7 +385,11 @@ func (m *Model) selectedLines() (file, hunk, first, last int, ok bool) {
 func (m *Model) noteAtCursor() *review.Comment {
 	if m.focus == panelComments || m.mode == modePreview {
 		items := m.commentItems()
-		if i := m.lists[panelComments].cursor; i < len(items) {
+		i := m.lists[panelComments].cursor
+		if m.mode != modePreview && !slices.Contains(m.visible(panelComments), i) {
+			return nil
+		}
+		if i < len(items) {
 			return items[i]
 		}
 		return nil

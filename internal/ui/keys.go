@@ -14,6 +14,8 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.editorKey(msg)
 	case modePicker:
 		return m.pickerKey(msg)
+	case modeFind:
+		return m.findKey(msg)
 	}
 	return m.press(msg.String())
 }
@@ -43,6 +45,8 @@ func (m *Model) press(key string) tea.Cmd {
 		return m.deleteKey(key)
 	case modePreview:
 		return m.previewKey(key)
+	case modeFind:
+		return m.findPress(key)
 	}
 	if cmd, ok := m.commonKey(key); ok {
 		return cmd
@@ -59,6 +63,8 @@ func (m *Model) commonKey(key string) (tea.Cmd, bool) {
 		return tea.Quit, true
 	case "?":
 		m.mode, m.helpTop = modeHelp, 0
+	case "/":
+		m.openFind()
 	case "tab":
 		m.setFocus((m.focus + 1) % 4)
 	case "shift+tab":
@@ -101,18 +107,24 @@ func (m *Model) commonKey(key string) (tea.Cmd, bool) {
 		if f := m.currentFile(); len(m.rows.fileRow) > 0 && m.cursor > m.rows.fileRow[f] {
 			m.showFile(f)
 		} else {
-			m.showFile(f - 1)
+			m.showFile(m.fileBeside(f, -1))
 		}
 	case "]":
-		m.showFile(m.currentFile() + 1)
+		m.showFile(m.fileBeside(m.currentFile(), 1))
 	case "{":
 		m.moveChange(-1)
 	case "}":
 		m.moveChange(1)
-	case "n":
-		m.moveNote(1)
-	case "N":
-		m.moveNote(-1)
+	case "n", "N":
+		dir := 1
+		if key == "N" {
+			dir = -1
+		}
+		if m.find.text[panelDiff] != "" {
+			m.moveMatch(dir)
+		} else {
+			m.moveNote(dir)
+		}
 	case "e", "r", "x":
 		c := m.noteAtCursor()
 		if c == nil {
@@ -133,6 +145,8 @@ func (m *Model) commonKey(key string) (tea.Cmd, bool) {
 		switch {
 		case m.selection != nil:
 			m.selection = nil
+		case m.find.text[m.focus] != "":
+			m.clearFind(m.focus)
 		case m.scope != scope{}:
 			m.scope = scope{}
 			m.lists[panelCommits].cursor = 0
@@ -218,26 +232,25 @@ func (m *Model) startSelection() {
 }
 
 func (m *Model) listKey(key string) tea.Cmd {
-	n := m.listLen(m.focus)
 	l := &m.lists[m.focus]
 	page := max(1, m.listStates[m.focus].visible-1)
 	switch key {
 	case "j", "down":
-		return m.selectItem(m.focus, l.cursor+1)
+		return m.moveItem(m.focus, 1)
 	case "k", "up":
-		return m.selectItem(m.focus, l.cursor-1)
+		return m.moveItem(m.focus, -1)
 	case "ctrl+d":
-		return m.selectItem(m.focus, min(l.cursor+(page+1)/2, n-1))
+		return m.moveItem(m.focus, (page+1)/2)
 	case "ctrl+u":
-		return m.selectItem(m.focus, max(l.cursor-(page+1)/2, 0))
+		return m.moveItem(m.focus, -(page+1)/2)
 	case "pgdown", "ctrl+f":
-		return m.selectItem(m.focus, min(l.cursor+page, n-1))
+		return m.moveItem(m.focus, page)
 	case "pgup", "ctrl+b":
-		return m.selectItem(m.focus, max(l.cursor-page, 0))
+		return m.moveItem(m.focus, -page)
 	case "g", "home":
-		return m.selectItem(m.focus, 0)
+		return m.moveItem(m.focus, -m.listLen(m.focus))
 	case "G", "end":
-		return m.selectItem(m.focus, n-1)
+		return m.moveItem(m.focus, m.listLen(m.focus))
 	case "c":
 		if m.focus == panelFiles {
 			return m.commentOnFile(m.currentFile())
@@ -337,8 +350,8 @@ func (m *Model) toggleViewed(file int) tea.Cmd {
 			d.Viewed = append(d.Viewed, f.fingerprint)
 		}
 	})
-	if viewed && file+1 < len(m.doc.files) {
-		m.moveTo(m.rows.fileRow[file+1])
+	if next := m.fileBeside(file, 1); viewed && next >= 0 {
+		m.moveTo(m.rows.fileRow[next])
 	} else {
 		m.moveTo(m.rows.fileRow[file])
 	}

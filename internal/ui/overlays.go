@@ -200,6 +200,9 @@ var helpColumns = [2][]helpSection{
 			{"j k ↑ ↓", "line"}, {"ctrl+d ctrl+u", "half page"}, {"g G", "top, end"},
 			{"[ ]", "previous, next file"}, {"{ }", "previous, next change"}, {"N n", "previous, next comment"},
 		}},
+		{"Find", []hint{
+			{"/", "filter a list, search the diff"}, {"N n", "previous, next match"}, {"esc", "clear"},
+		}},
 		{"Panels", []hint{
 			{"tab", "next panel"}, {"1 2 3", "Files, Commits, Comments"}, {"4", "diff"},
 			{"L", "column or top panel"}, {"+ -", "panel size"},

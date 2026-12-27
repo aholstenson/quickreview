@@ -35,6 +35,7 @@ const (
 	modeHelp
 	modePicker
 	modeDelete
+	modeFind
 )
 
 // scope selects the changes on the screen. The zero value is the whole branch.
@@ -111,6 +112,7 @@ type Model struct {
 	helpTop     int
 	picker      pickerState
 	deleteID    string
+	find        findState
 	toast       toast
 	toastSerial int
 
@@ -306,6 +308,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.updateEditor(msg)
 	case modePicker:
 		return m.updatePicker(msg)
+	case modeFind:
+		return m.updateFind(msg)
 	}
 	return nil
 }
@@ -479,6 +483,7 @@ func (m *Model) setDocument(d *document) {
 		}
 	}
 	m.doc = d
+	m.findMatches()
 	m.build()
 	m.restore(where)
 	m.buildPreview()

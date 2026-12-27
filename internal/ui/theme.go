@@ -8,12 +8,14 @@ import (
 )
 
 // theme gives each color one meaning: blue is the focus, pink is a comment of
-// the user, and amber is work that is not committed.
+// the user, amber is work that is not committed, and teal is text that the user
+// looks for.
 type theme struct {
 	bg, panel, bar, keycap     rgb
 	focus, cursor              rgb
 	text, soft, faint          rgb
 	blue, pink, amber          rgb
+	teal, match                rgb
 	green, red                 rgb
 	added, removed             rgb
 	addedCursor, removedCursor rgb
@@ -25,6 +27,7 @@ var darkTheme = theme{
 	focus: 0x2d3d5e, cursor: 0x2b2e39,
 	text: 0xdedee6, soft: 0xb0b0be, faint: 0x9292a2,
 	blue: 0x8ab0ff, pink: 0xf09ac6, amber: 0xe3ae5c,
+	teal: 0x7fd3d8, match: 0x1d5f68,
 	green: 0x7fcf9a, red: 0xf0908c,
 	added: 0x1b3026, removed: 0x3b2327,
 	addedCursor: 0x28455a, removedCursor: 0x4a3150,
@@ -36,6 +39,7 @@ var lightTheme = theme{
 	focus: 0xc9d9fa, cursor: 0xdfe1ea,
 	text: 0x22222a, soft: 0x4a4a55, faint: 0x5f5f6c,
 	blue: 0x2353b8, pink: 0xa01f61, amber: 0x7d4e00,
+	teal: 0x0b616b, match: 0x9fdce2,
 	green: 0x17613a, red: 0xa02a27,
 	added: 0xdcf2e3, removed: 0xfae0de,
 	addedCursor: 0xbfe0ea, removedCursor: 0xe6cfe4,

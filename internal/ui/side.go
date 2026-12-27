@@ -25,11 +25,19 @@ const reservedComments = 6
 
 // listHeights divides the column between the lists. The files get the height
 // for all files of the branch, also when the diff shows one commit. The lists
-// then stay in place when the user goes through the commits.
+// then stay in place when the user goes through the commits or writes a filter.
 func (m *Model) listHeights(area rect) []int {
-	needs := []int{m.branchFileRows, len(m.commitRows()), max(len(m.commentRows(true)), reservedComments)}
+	needs := []int{m.branchFileRows, m.commitHeight(), max(len(m.commentRows(true, nil)), reservedComments)}
 	// Each list has a heading, and an empty row above it.
 	return share(needs, max(area.h-2*len(needs), 0))
+}
+
+func (m *Model) commitHeight() int {
+	n := 1 + len(m.snap.Commits)
+	if len(m.snap.Work) > 0 {
+		n++
+	}
+	return n
 }
 
 // treeHeight returns the number of rows for the files with their folders.
@@ -49,7 +57,7 @@ func treeHeight(files []diff.File) int {
 // drawColumn draws the three lists in a column.
 func (m *Model) drawColumn(c *canvas, area rect) {
 	c.fill(area, m.theme.panel)
-	lists := [][]sideRow{m.fileRows(true), m.commitRows(), m.commentRows(true)}
+	lists := [][]sideRow{m.listRows(panelFiles, true), m.listRows(panelCommits, true), m.listRows(panelComments, true)}
 	heights := m.listHeights(area)
 	y := area.y + 1
 	for i, rows := range lists {
@@ -93,7 +101,9 @@ func (m *Model) drawHeading(c *canvas, area rect, p panel) {
 	}
 	x := c.put(area.x+2, area.y, area.x+area.w, title, color, true)
 	end := area.x + area.w - 2
-	if x+2+len(detail) <= end-keycapRoom {
+	if m.finding(p) || m.filtered(p) {
+		m.drawFind(c, rect{x + 2, area.y, end - keycapRoom - x - 2, 1}, p)
+	} else if x+2+len(detail) <= end-keycapRoom {
 		c.right(end-keycapRoom, area.y, detail, t.soft, false)
 	}
 	m.onClick(area, func() tea.Cmd { m.setFocus(p); return nil })
@@ -109,9 +119,13 @@ func (m *Model) drawList(c *canvas, area rect, p panel, rows []sideRow, columns 
 	}
 	l := &m.lists[p]
 	visible := area.h * columns
-	if key := (listState{l.cursor, visible, len(rows)}); m.listStates[p] != key {
+	cursor := l.cursor
+	if m.finding(p) {
+		cursor = m.listCursor(p, m.visible(p))
+	}
+	if key := (listState{cursor, visible, len(rows)}); m.listStates[p] != key {
 		m.listStates[p] = key
-		l.top = followItem(rows, l.cursor, l.top, visible)
+		l.top = followItem(rows, cursor, l.top, visible)
 	}
 	l.top = max(0, min(l.top, len(rows)-visible))
 	pinned := pinnedHeading(rows, l.top, visible)
@@ -121,7 +135,7 @@ func (m *Model) drawList(c *canvas, area rect, p panel, rows []sideRow, columns 
 		if i == 0 && pinned != nil {
 			r = *pinned
 		}
-		m.drawSideRow(c, rect{area.x + i/area.h*width, area.y + i%area.h, width, 1}, p, r)
+		m.drawSideRow(c, rect{area.x + i/area.h*width, area.y + i%area.h, width, 1}, p, r, cursor)
 	}
 	m.drawScrollbar(c, area, len(rows), visible, l.top, func(top int) { l.top = top })
 }
@@ -164,8 +178,8 @@ func pinnedHeading(rows []sideRow, top, visible int) *sideRow {
 	return nil
 }
 
-func (m *Model) drawSideRow(c *canvas, line rect, p panel, r sideRow) {
-	selected := r.item >= 0 && r.item == m.lists[p].cursor
+func (m *Model) drawSideRow(c *canvas, line rect, p panel, r sideRow, cursor int) {
+	selected := r.item >= 0 && r.item == cursor
 	if p == panelComments && m.focus != panelComments && m.mode != modePreview {
 		// The list follows the diff only when the cursor is on a comment.
 		selected = selected && m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].kind == rowNote
@@ -192,9 +206,11 @@ func (m *Model) clickItem(p panel, i int) tea.Cmd {
 	return cmd
 }
 
-func (m *Model) heading(text string) sideRow {
+func (m *Model) heading(text string, p panel) sideRow {
 	return sideRow{item: -1, heading: true, draw: func(c *canvas, a rect, _ bool) {
-		c.put(a.x+2, a.y, a.x+a.w-1, truncateLeft(text, a.w-3), m.theme.faint, false)
+		text := truncateLeft(text, a.w-3)
+		end := c.put(a.x+2, a.y, a.x+a.w-1, text, m.theme.faint, false)
+		m.markItem(c, a.x+2, a.y, end, text, p)
 	}}
 }
 
@@ -204,19 +220,36 @@ func (m *Model) message(text string) []sideRow {
 	}}}
 }
 
-func (m *Model) fileRows(tree bool) []sideRow {
+// listRows returns the rows of a list for the items that its filter keeps. In a
+// tree, headings show the folder or the file of the items below them.
+func (m *Model) listRows(p panel, tree bool) []sideRow {
+	visible := m.visible(p)
+	if m.filtered(p) && len(visible) == 0 {
+		return m.message("No match")
+	}
+	switch p {
+	case panelFiles:
+		return m.fileRows(tree, visible)
+	case panelCommits:
+		return m.commitRows(visible)
+	}
+	return m.commentRows(tree, visible)
+}
+
+func (m *Model) fileRows(tree bool, visible []int) []sideRow {
 	if len(m.doc.files) == 0 {
 		return m.message("No changed files")
 	}
 	var rows []sideRow
 	last := "."
-	for i, f := range m.doc.files {
+	for _, i := range visible {
+		f := m.doc.files[i]
 		name := clean(f.Path)
 		if tree {
 			dir := path.Dir(f.Path)
 			if dir != last {
 				if dir != "." {
-					rows = append(rows, m.heading(clean(dir)+"/"))
+					rows = append(rows, m.heading(clean(dir)+"/", panelFiles))
 				}
 				last = dir
 			}
@@ -256,35 +289,45 @@ func (m *Model) drawFileRow(c *canvas, a rect, i int, f *docFile, name string, s
 	if n := m.rows.noteFile[i]; n > 0 {
 		nameEnd = c.right(left-3, a.y, fmt.Sprint(n), t.pink, true) - 1
 	}
-	c.put(a.x+6, a.y, nameEnd, truncate(name, nameEnd-a.x-6), color, selected)
+	name = truncate(name, nameEnd-a.x-6)
+	c.put(a.x+6, a.y, nameEnd, name, color, selected)
+	m.markItem(c, a.x+6, a.y, nameEnd, name, panelFiles)
 }
 
-func (m *Model) commitRows() []sideRow {
+func (m *Model) commitRows(visible []int) []sideRow {
 	t := m.theme
 	row := func(item int, mark, text string, color, markColor rgb) sideRow {
 		return sideRow{item: item, draw: func(c *canvas, a rect, selected bool) {
 			x := c.put(a.x+2, a.y, a.x+a.w-1, mark, markColor, false)
 			x = max(x+1, a.x+10)
-			c.put(x, a.y, a.x+a.w-1, truncate(text, a.x+a.w-1-x), color, selected)
+			text := truncate(text, a.x+a.w-1-x)
+			c.put(x, a.y, a.x+a.w-1, text, color, selected)
+			m.markItem(c, x, a.y, a.x+a.w-1, text, panelCommits)
 		}}
 	}
-	rows := []sideRow{row(0, "All", "Every change on the branch", t.text, t.text)}
-	if len(m.snap.Work) > 0 {
-		if m.hideUncommitted {
-			hidden := row(-1, "○", "Uncommitted, hidden", t.faint, t.faint)
-			rows = append(rows, hidden)
-		} else {
-			rows = append(rows, row(1, "●", "Uncommitted, "+plural(len(m.snap.Work), "file"), t.amber, t.amber))
+	items := m.commitItems()
+	offset := len(items) - len(m.snap.Commits)
+	var rows []sideRow
+	for _, i := range visible {
+		switch {
+		case i >= offset:
+			k := &m.snap.Commits[i-offset]
+			rows = append(rows, row(i, k.Short, clean(k.Subject), t.text, t.faint))
+		case items[i].work:
+			rows = append(rows, row(i, "●", "Uncommitted, "+plural(len(m.snap.Work), "file"), t.amber, t.amber))
+		default:
+			rows = append(rows, row(i, "All", "Every change on the branch", t.text, t.text))
+			if len(m.snap.Work) > 0 && m.hideUncommitted {
+				rows = append(rows, row(-1, "○", "Uncommitted, hidden", t.faint, t.faint))
+			}
 		}
-	}
-	offset := len(m.commitItems()) - len(m.snap.Commits)
-	for i, k := range m.snap.Commits {
-		rows = append(rows, row(offset+i, k.Short, clean(k.Subject), t.text, t.faint))
 	}
 	return rows
 }
 
-func (m *Model) commentRows(tree bool) []sideRow {
+// commentRows returns the rows for some comments, or for all when visible is
+// nil.
+func (m *Model) commentRows(tree bool, visible []int) []sideRow {
 	t := m.theme
 	items := m.commentItems()
 	if len(items) == 0 {
@@ -292,7 +335,13 @@ func (m *Model) commentRows(tree bool) []sideRow {
 	}
 	var rows []sideRow
 	last := ""
-	for i, k := range items {
+	if visible == nil {
+		for i := range items {
+			visible = append(visible, i)
+		}
+	}
+	for _, i := range visible {
+		k := items[i]
 		mark, color, textColor := "▪", t.pink, t.text
 		switch {
 		case k.Resolved:
@@ -314,7 +363,7 @@ func (m *Model) commentRows(tree bool) []sideRow {
 			where = "Whole review"
 		} else if tree && k.Path != last {
 			last = k.Path
-			rows = append(rows, m.heading(clean(path.Base(k.Path))))
+			rows = append(rows, m.heading(clean(path.Base(k.Path)), panelComments))
 		} else if !tree {
 			where = clean(path.Base(k.Path)) + ":" + where
 		}
@@ -325,7 +374,9 @@ func (m *Model) commentRows(tree bool) []sideRow {
 					c.put(a.x+4, a.y, a.x+a.w-1, where, t.soft, false)
 				}},
 				sideRow{item: i, draw: func(c *canvas, a rect, _ bool) {
-					c.put(a.x+4, a.y, a.x+a.w-1, truncate(body, a.w-6), textColor, false)
+					body := truncate(body, a.w-6)
+					c.put(a.x+4, a.y, a.x+a.w-1, body, textColor, false)
+					m.markItem(c, a.x+4, a.y, a.x+a.w-1, body, panelComments)
 				}})
 			continue
 		}
@@ -338,7 +389,9 @@ func (m *Model) commentRows(tree bool) []sideRow {
 			}
 			x := c.put(a.x+4, a.y, a.x+a.w-1, where, t.soft, false)
 			x = max(x+2, column)
-			c.put(x, a.y, a.x+a.w-1, truncate(body, a.x+a.w-2-x), textColor, false)
+			body := truncate(body, a.x+a.w-2-x)
+			c.put(x, a.y, a.x+a.w-1, body, textColor, false)
+			m.markItem(c, x, a.y, a.x+a.w-1, body, panelComments)
 		}})
 	}
 	return rows
@@ -363,7 +416,12 @@ func (m *Model) drawTopPanel(c *canvas, area rect) {
 	} else {
 		titles = long
 	}
+	active := m.finding(m.sideTab) || m.filtered(m.sideTab)
 	for p := panelFiles; p <= panelComments; p++ {
+		if active && area.w < 80 && p != m.sideTab {
+			// The text of the filter needs the space.
+			continue
+		}
 		color := t.soft
 		if p == m.sideTab {
 			color = t.text
@@ -384,18 +442,18 @@ func (m *Model) drawTopPanel(c *canvas, area rect) {
 	case m.doc.commit != nil:
 		status, color = m.doc.commit.Short+"  "+clean(m.doc.commit.Subject), t.blue
 	}
-	if room := area.w - 2 - x; room > 10 {
+	if active {
+		m.drawFind(c, rect{x, y, min(area.w-2-x, 60), 1}, m.sideTab)
+	} else if room := area.w - 2 - x; room > 10 {
 		status = truncate(status, room)
 		c.put(area.w-2-ansi.StringWidth(status), y, area.w-2, status, color, false)
 	}
 	list := rect{area.x, y + 1, area.w, area.h - 3}
 	switch m.sideTab {
-	case panelCommits:
-		m.drawList(c, list, m.sideTab, m.commitRows(), 1)
-	case panelComments:
-		m.drawList(c, list, m.sideTab, m.commentRows(false), 1)
+	case panelCommits, panelComments:
+		m.drawList(c, list, m.sideTab, m.listRows(m.sideTab, false), 1)
 	default:
-		rows := m.fileRows(false)
+		rows := m.listRows(panelFiles, false)
 		columns := max(1, min(list.w/60, (len(rows)+list.h-1)/max(list.h, 1), 3))
 		m.drawList(c, list, panelFiles, rows, columns)
 	}

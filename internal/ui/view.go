@@ -189,8 +189,22 @@ func (m *Model) drawDiff(c *canvas, area rect) {
 		}
 	}
 	// The rows that can be at the top of the diff keep this place empty.
+	if w := m.searchWidth(area); w > 0 {
+		field := rect{area.x + area.w - 2 - keycapRoom - w, area.y, w, 1}
+		c.fill(rect{field.x - 2, field.y, w + 4 + keycapRoom, 1}, t.bar)
+		m.drawFind(c, field, panelDiff)
+	}
 	m.drawKeycap(c, area.x+area.w-2-keycapWidth, area.y, panelDiff)
 	m.drawScrollbar(c, area, len(m.rows.rows), area.h, m.top, func(top int) { m.scroll(top - m.top) })
+}
+
+// searchWidth returns the width of the search text in the first row of the diff,
+// or 0 when there is no search.
+func (m *Model) searchWidth(area rect) int {
+	if m.find.text[panelDiff] == "" && !m.finding(panelDiff) {
+		return 0
+	}
+	return min(40, area.w*3/5)
 }
 
 func (m *Model) drawFileHeader(c *canvas, line rect, file int, current bool) {
@@ -202,15 +216,20 @@ func (m *Model) drawFileHeader(c *canvas, line rect, file int, current bool) {
 	}
 	c.fill(line, bg)
 	end := line.x + line.w - 2 - keycapRoom
-	label, color := "space: mark viewed", t.faint
+	if area := m.layout().diff; line.y == area.y {
+		if w := m.searchWidth(area); w > 0 {
+			end -= w + 2
+		}
+	}
+	start := end
 	if m.isViewed(f) {
-		label, color = "✓ viewed", t.green
+		color := t.green
+		if current {
+			color = t.text
+		}
+		start = c.right(end, line.y, "✓ viewed", color, false)
+		m.onClick(rect{start, line.y, end - start, 1}, func() tea.Cmd { return m.toggleViewed(file) })
 	}
-	if current {
-		color = t.text
-	}
-	start := c.right(end, line.y, label, color, false)
-	m.onClick(rect{start, line.y, end - start, 1}, func() tea.Cmd { return m.toggleViewed(file) })
 	tail := ansi.StringWidth(fmt.Sprintf("+%d −%d", f.added, f.removed)) + 4
 	x := c.put(line.x+2, line.y, start-1, truncateLeft(clean(f.Path), start-line.x-tail-4), t.text, true)
 	x = m.putStats(c, x+2, line.y, start-1, f.added, f.removed)
@@ -264,6 +283,10 @@ func (m *Model) drawLine(c *canvas, line rect, r *row, selected bool) {
 	} else {
 		text := f.display(l)
 		x = c.put(x, line.y, end, text[min(r.from, len(text)):min(r.to, len(text))], t.text, false)
+	}
+	if find := m.find.text[panelDiff]; find != "" {
+		here := m.mode != modeEdit && m.cursorPos() == linePos{r.file, r.hunk, r.line}
+		m.markText(c, line.x+gutter, line.y, x, f.display(l), r.from, min(r.to, len(f.display(l))), newFinder(find), here)
 	}
 	if l.NoNewline && r.sub == m.rows.rows[m.itemEnd(m.rowIndex(line.y))].sub {
 		x = c.put(x+1, line.y, end, "no newline at end of file", t.faint, false)
@@ -439,20 +462,28 @@ func (m *Model) drawFooter(c *canvas) {
 		hints = nil
 	case m.mode == modePreview:
 		hints = []hint{{"y", "copy"}, {"R", "review comment"}, {"j", "next comment"}, {"enter", "go to code"}, {"esc", "back to diff"}}
+	case m.mode == modeFind && m.find.panel == panelDiff:
+		hints = []hint{{"enter", "keep"}, {"down", "next match"}, {"up", "previous match"}, {"esc", "cancel"}}
+	case m.mode == modeFind:
+		hints = []hint{{"enter", "select"}, {"down", "next"}, {"up", "previous"}, {"esc", "clear"}}
+	case m.filtered(m.focus):
+		hints = []hint{{"enter", "go to diff"}, {"/", "change filter"}, {"esc", "clear filter"}, {"L", "layout"}, {"?", "help"}}
 	case m.focus == panelFiles:
-		hints = []hint{{"tab", "panel"}, {"enter", "go to diff"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"b", "base branch"}, {"L", "layout"}, {"?", "help"}}
+		hints = []hint{{"tab", "panel"}, {"enter", "go to diff"}, {"/", "filter"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"b", "base branch"}, {"L", "layout"}, {"?", "help"}}
 	case m.focus == panelCommits:
-		hints = []hint{{"tab", "panel"}, {"enter", "go to diff"}, {"esc", "all commits"}, {"u", "uncommitted"}, {"b", "base branch"}, {"L", "layout"}, {"?", "help"}}
+		hints = []hint{{"tab", "panel"}, {"enter", "go to diff"}, {"/", "filter"}, {"esc", "all commits"}, {"u", "uncommitted"}, {"b", "base branch"}, {"L", "layout"}, {"?", "help"}}
 	case m.focus == panelComments:
-		hints = []hint{{"enter", "go to code"}, {"r", "resolve"}, {"e", "edit"}, {"x", "delete"}, {"H", "resolved"}, {"p", "preview"}, {"?", "help"}}
+		hints = []hint{{"enter", "go to code"}, {"/", "filter"}, {"r", "resolve"}, {"e", "edit"}, {"x", "delete"}, {"H", "resolved"}, {"p", "preview"}, {"?", "help"}}
 	case m.selection != nil:
 		hints = []hint{{"c", "comment"}, {"f", "flag"}, {"esc", "clear selection"}, {"?", "help"}}
 	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].kind == rowNote:
 		hints = []hint{{"n", "next comment"}, {"r", "resolve"}, {"e", "edit"}, {"x", "delete"}, {"H", "resolved"}, {"p", "preview"}, {"?", "help"}}
+	case m.find.text[panelDiff] != "":
+		hints = []hint{{"n", "next match"}, {"N", "previous match"}, {"/", "new search"}, {"esc", "clear search"}, {"c", "comment"}, {"f", "flag"}, {"?", "help"}}
 	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].kind == rowFile:
-		hints = []hint{{"]", "next file"}, {"enter", "fold"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"L", "layout"}, {"?", "help"}}
+		hints = []hint{{"]", "next file"}, {"/", "search"}, {"enter", "fold"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"L", "layout"}, {"?", "help"}}
 	default:
-		hints = []hint{{"]", "next file"}, {"v", "select"}, {"c", "comment"}, {"f", "flag"}, {"space", "viewed"}, {"u", "uncommitted"}, {"L", "layout"}, {"?", "help"}}
+		hints = []hint{{"]", "next file"}, {"/", "search"}, {"v", "select"}, {"c", "comment"}, {"f", "flag"}, {"space", "viewed"}, {"u", "uncommitted"}, {"L", "layout"}, {"?", "help"}}
 	}
 	m.drawHints(c, hints)
 }
@@ -462,7 +493,7 @@ func (m *Model) drawHints(c *canvas, hints []hint) {
 	y := c.h - 1
 	c.fill(rect{0, y, c.w, 1}, t.bar)
 	end := c.w - 2
-	if m.store != nil && m.mode != modePreview && m.mode != modeEdit {
+	if m.store != nil && m.mode != modePreview && m.mode != modeEdit && m.mode != modeFind {
 		if n := m.store.Data.Open(); n > 0 {
 			text := "y copies " + plural(n, "comment")
 			start := c.right(end, y, text, t.pink, true)
