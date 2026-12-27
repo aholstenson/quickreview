@@ -60,6 +60,9 @@ type Comment struct {
 	// from the start.
 	Unanchored bool      `json:"unanchored,omitempty"`
 	Created    time.Time `json:"created"`
+	// Sent is the body at the time of the last copy. It is nil for a comment
+	// that was not copied.
+	Sent *string `json:"sent,omitempty"`
 }
 
 // NewID returns a random comment ID.
@@ -77,6 +80,9 @@ func (c *Comment) OnLines() bool { return c.Path != "" && c.Start > 0 }
 
 // IsFlag is true for a mark without text.
 func (c *Comment) IsFlag() bool { return c.OnLines() && strings.TrimSpace(c.Body) == "" }
+
+// IsSent is true when the user copied the comment with its current text.
+func (c *Comment) IsSent() bool { return c.Sent != nil && *c.Sent == c.Body }
 
 // Range returns the line numbers as text, for example "12" or "12–14".
 func (c *Comment) Range() string {

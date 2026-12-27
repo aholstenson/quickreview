@@ -371,7 +371,7 @@ func TestCommentRoundTrip(t *testing.T) {
 	a.want("✓ Resolved", "2 open, 1 resolved", "y copies 2 comments")
 	a.keys("H")
 	a.wantNot("✓ Resolved")
-	d := a.markdown()
+	d := a.markdown(a.store.Data.Comments)
 	if d.Count != 2 || strings.Contains(d.Text, "Round up.") || !strings.Contains(d.Text, "At `internal/server/middleware.go` around lines 25-27: Trim the key.\n") {
 		t.Errorf("bad Markdown:\n%s", d.Text)
 	}
@@ -488,7 +488,7 @@ func TestCommentOnLineThatExistsOnlyInCommit(t *testing.T) {
 		t.Error("enter must open the commit of the comment")
 	}
 	a.want("Comment  line 5")
-	if d := a.markdown(); !strings.Contains(d.Text, "` around line 5, in commit ") {
+	if d := a.markdown(a.store.Data.Comments); !strings.Contains(d.Text, "` around line 5, in commit ") {
 		t.Errorf("bad Markdown:\n%s", d.Text)
 	}
 }
@@ -1404,7 +1404,7 @@ func TestOutlineKeys(t *testing.T) {
 	for _, focus := range []string{"1", "2", "3", "4"} {
 		b := a.again()
 		b.send(a.outline(git.DetailCommits))
-		all := []string{"space", "c", "f", "C", "R", "e", "r", "x", "u", "b", "y", "p", "d", "D", "n", "N", "v", "J", "K", "H", "enter", "j", "k", "G", "g", "right", "left", "ctrl+d", "/", "esc", "tab"}
+		all := []string{"space", "c", "f", "C", "R", "e", "r", "x", "u", "b", "y", "Y", "p", "d", "D", "n", "N", "v", "J", "K", "H", "enter", "j", "k", "G", "g", "right", "left", "ctrl+d", "/", "esc", "tab"}
 		b.keys(append([]string{focus}, all...)...)
 		b.send(a.outline(git.DetailFiles))
 		b.keys(append([]string{focus}, all...)...)

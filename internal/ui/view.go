@@ -512,7 +512,7 @@ func (m *Model) drawFooter(c *canvas) {
 	case m.mode == modeEdit:
 		hints = nil
 	case m.mode == modePreview:
-		hints = []hint{{"y", "copy"}, {"R", "review comment"}, {"j", "next comment"}, {"enter", "go to code"}, {"esc", "back to diff"}}
+		hints = []hint{{"y", "copy"}, {"Y", "copy all"}, {"R", "review comment"}, {"j", "next comment"}, {"enter", "go to code"}, {"esc", "back to diff"}}
 	case m.mode == modeFind && m.find.panel == panelDiff:
 		hints = []hint{{"enter", "keep"}, {"down", "next match"}, {"up", "previous match"}, {"esc", "cancel"}}
 	case m.mode == modeFind:
@@ -554,10 +554,16 @@ func (m *Model) drawHints(c *canvas, hints []hint) {
 	c.fill(rect{0, y, c.w, 1}, t.bar)
 	end := c.w - 2
 	if m.store != nil && m.mode != modePreview && m.mode != modeEdit && m.mode != modeFind {
-		if n := m.store.Data.Open(); n > 0 {
-			text := "y copies " + plural(n, "comment")
-			start := c.right(end, y, text, t.pink, true)
-			m.button(rect{start, y, end - start, 1}, "y")
+		if open, unsent := m.store.Data.Open(), m.store.Data.Unsent(); open > 0 {
+			key, text, color := "y", "y copies "+plural(unsent, "comment"), t.pink
+			switch {
+			case unsent == 0:
+				key, text, color = "Y", "Y copies "+plural(open, "comment")+" again", t.soft
+			case unsent < open:
+				text = "y copies " + plural(unsent, "new comment")
+			}
+			start := c.right(end, y, text, color, unsent > 0)
+			m.button(rect{start, y, end - start, 1}, key)
 			end = start - 2
 		}
 	}

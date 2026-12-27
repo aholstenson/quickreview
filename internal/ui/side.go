@@ -367,8 +367,12 @@ func (m *Model) commentRows(tree bool, visible []int) []sideRow {
 			mark, color, textColor = "✓", t.green, t.soft
 		case k.Outdated:
 			mark, textColor = "!", t.soft
+		case k.IsFlag() && k.IsSent():
+			mark, color = "⚐", t.soft
 		case k.IsFlag():
 			mark = "⚑"
+		case k.IsSent():
+			mark, color = "▫", t.soft
 		}
 		body := clean(strings.Join(strings.Fields(k.Body), " "))
 		where := k.Range()

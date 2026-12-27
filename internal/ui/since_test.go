@@ -87,7 +87,7 @@ func TestCommentsOnChangesSinceReview(t *testing.T) {
 	a.goTo("seconds(wait)")
 	a.comment("Where is this function?")
 	a.want("Keep this line", "Where is this function?")
-	text := a.markdown().Text
+	text := a.markdown(a.store.Data.Comments).Text
 	for _, want := range []string{
 		"around line 15, on removed code: Keep this line\n```diff\n-" + retryLine + "\n```",
 		"around line 15: Where is this function?",

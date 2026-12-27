@@ -414,11 +414,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		return nil
 	case copiedMsg:
-		title, text := "✓ Copied "+plural(msg.count, "comment"), "Paste them into your agent."
-		if !msg.direct {
-			title, text = "✓ Sent "+plural(msg.count, "comment")+" to the terminal", "If the paste is empty, permit clipboard access in the terminal settings."
-		}
-		return tea.Batch(m.say(title, text), m.saveReviewed(msg.seen, false))
+		return m.copied(msg)
 	case reviewedMsg:
 		return m.reviewed(msg)
 	case baseMsg:

@@ -21,7 +21,9 @@ type previewState struct {
 	// start has the first line of each comment.
 	start map[string]int
 	count int
-	top   int
+	// sent is the number of open comments that are left out.
+	sent int
+	top  int
 }
 
 type previewLine struct {
@@ -30,12 +32,12 @@ type previewLine struct {
 	faint bool
 }
 
-func (m *Model) markdown() review.Document {
+func (m *Model) markdown(comments []review.Comment) review.Document {
 	short := map[string]string{}
 	for _, c := range m.snap.Commits {
 		short[c.Hash] = c.Short
 	}
-	return review.Markdown(m.store.Data.Comments, review.Options{
+	return review.Markdown(comments, review.Options{
 		Files:    m.snap.All,
 		Language: highlight.Language,
 		ShortHash: func(h string) string {
@@ -55,19 +57,25 @@ func (m *Model) openPreview() {
 	m.scrollPreview(0)
 }
 
-// buildPreview makes the lines of the preview with their colors.
+// buildPreview makes the lines of the preview with their colors. The preview
+// has the text that y copies.
 func (m *Model) buildPreview() {
 	if m.mode != modePreview {
 		return
 	}
-	d := m.markdown()
+	d := m.markdown(m.store.Data.ToCopy(false))
+	sent := m.store.Data.Open() - d.Count
 	if d.Count == 0 {
-		none := previewLine{spans: []highlight.Span{{Text: "There are no open comments. c adds one."}}, faint: true}
-		m.preview = previewState{lines: []previewLine{none}}
+		text := "There are no open comments. c adds one."
+		if sent > 0 {
+			text = "There are no new comments. Y copies " + plural(sent, "comment") + " again."
+		}
+		none := previewLine{spans: []highlight.Span{{Text: text}}, faint: true}
+		m.preview = previewState{lines: []previewLine{none}, sent: sent}
 		return
 	}
 	width := max(m.layout().diff.w-4, 10)
-	p := previewState{start: map[string]int{}, count: d.Count, top: m.preview.top}
+	p := previewState{start: map[string]int{}, count: d.Count, sent: sent, top: m.preview.top}
 	source := strings.Split(strings.TrimSuffix(d.Text, "\n"), "\n")
 	index := make([]int, len(source)+1)
 	fence, lang := "", ""
@@ -125,7 +133,9 @@ func (m *Model) previewKey(key string) tea.Cmd {
 	case "esc", "p", "q":
 		m.mode = modeNormal
 	case "y":
-		return m.copyReview()
+		return m.copyReview(false)
+	case "Y":
+		return m.copyReview(true)
 	case "R":
 		return m.commentOnReview()
 	case "?":
@@ -174,7 +184,11 @@ func (m *Model) drawPreview(c *canvas, area rect) {
 	c.fill(rect{area.x, area.y, area.w, 1}, t.bar)
 	x, end := area.x+2, area.x+area.w-2
 	next := c.put(x, area.y, end, "Review as Markdown", t.text, true)
-	c.put(next+3, area.y, end, plural(m.preview.count, "open comment")+", resolved ones are left out", t.soft, false)
+	detail := plural(m.preview.count, "open comment") + ", resolved ones are left out"
+	if m.preview.sent > 0 {
+		detail = plural(m.preview.count, "new comment") + ", sent and resolved ones are left out"
+	}
+	c.put(next+3, area.y, end, detail, t.soft, false)
 	for y := 0; y < area.h-2 && m.preview.top+y < len(m.preview.lines); y++ {
 		l := m.preview.lines[m.preview.top+y]
 		at := x
@@ -220,7 +234,8 @@ var helpColumns = [2][]helpSection{
 			{"v", "select lines"}, {"J K", "select down, up"}, {"c", "comment on line or range"}, {"C", "comment on file"},
 			{"R", "comment on whole review"}, {"f", "flag without a comment"}, {"e x", "edit, delete"},
 			{"r", "resolve or reopen"}, {"H", "show or hide resolved"}, {"space", "mark file as viewed"},
-			{"enter", "fold or show a file"}, {"p", "preview Markdown"}, {"y", "copy comments, end review"},
+			{"enter", "fold or show a file"}, {"p", "preview Markdown"}, {"y", "copy new comments, end review"},
+			{"Y", "copy all, end review"},
 		}},
 		{"Mouse", []hint{
 			{"click", "select an item or a key hint"}, {"drag", "select lines"},

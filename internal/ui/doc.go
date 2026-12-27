@@ -622,8 +622,12 @@ func noteLines(c *review.Comment, width int) []noteLine {
 		}
 		return []noteLine{{text: where}}
 	}
+	sent := ""
+	if c.IsSent() {
+		sent = "   sent"
+	}
 	if c.IsFlag() && !c.Outdated {
-		return []noteLine{{text: where + ", no comment"}}
+		return []noteLine{{text: where + ", no comment" + sent}}
 	}
 	out := []noteLine{{text: where}}
 	if c.Outdated {
@@ -644,6 +648,7 @@ func noteLines(c *review.Comment, width int) []noteLine {
 			prefix = strings.Repeat(" ", ansi.StringWidth(prefix))
 		}
 	}
+	out[0].text += sent
 	if strings.TrimSpace(c.Body) != "" {
 		for _, l := range wrapText(c.Body, width) {
 			out = append(out, noteLine{text: l})

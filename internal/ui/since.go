@@ -13,7 +13,7 @@ import (
 type reviewedMsg struct {
 	branch string
 	point  git.Point
-	// empty is true for a review without open comments.
+	// empty is true for a review without comments to copy.
 	empty bool
 	err   error
 }
@@ -50,7 +50,11 @@ func (m *Model) reviewed(msg reviewedMsg) tea.Cmd {
 	}
 	cmd := m.refresh()
 	if msg.empty {
-		return tea.Batch(cmd, m.say("✓ Saved the review", "There are no open comments to copy. S shows what changes from now on."))
+		text := "There are no open comments to copy."
+		if open := m.store.Data.Open(); open > 0 {
+			text = "There are no new comments to copy. Y copies " + plural(open, "comment") + " again."
+		}
+		return tea.Batch(cmd, m.say("✓ Saved the review", text+" S shows what changes from now on."))
 	}
 	return cmd
 }

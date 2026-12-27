@@ -156,12 +156,30 @@ func (d *Data) Delete(id string) {
 }
 
 // Open returns the number of comments that are not resolved.
-func (d *Data) Open() int {
-	n := 0
-	for i := range d.Comments {
-		if !d.Comments[i].Resolved {
-			n++
+func (d *Data) Open() int { return len(d.ToCopy(true)) }
+
+// Unsent returns the number of open comments that are new or edited after the
+// last copy.
+func (d *Data) Unsent() int { return len(d.ToCopy(false)) }
+
+// ToCopy returns the open comments. Sent comments are included only when all
+// is true.
+func (d *Data) ToCopy(all bool) []Comment {
+	var out []Comment
+	for _, c := range d.Comments {
+		if !c.Resolved && (all || !c.IsSent()) {
+			out = append(out, c)
 		}
 	}
-	return n
+	return out
+}
+
+// MarkSent records that the user copied these comments. A comment that changed
+// after the copy stays unsent, because the copied text is not its current text.
+func (d *Data) MarkSent(copied []Comment) {
+	for _, c := range copied {
+		if now := d.Get(c.ID); now != nil {
+			now.Sent = &c.Body
+		}
+	}
 }

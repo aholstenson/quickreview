@@ -113,7 +113,9 @@ func (m *Model) commonKey(key string) (tea.Cmd, bool) {
 	case "ctrl+r":
 		return tea.Batch(m.refresh(), m.say("Reload", "Reading the changes again.")), true
 	case "y":
-		return m.copyReview(), true
+		return m.copyReview(false), true
+	case "Y":
+		return m.copyReview(true), true
 	case "p":
 		m.openPreview()
 	case "R":
@@ -456,10 +458,15 @@ func (m *Model) anchor(c review.Comment) review.Comment {
 	return c
 }
 
+// toggleResolved resolves or reopens a comment. The agent must look at a
+// reopened comment again, so the next copy includes it.
 func (m *Model) toggleResolved(id string) tea.Cmd {
 	return m.change(func(d *review.Data) {
 		if c := d.Get(id); c != nil {
 			c.Resolved = !c.Resolved
+			if !c.Resolved {
+				c.Sent = nil
+			}
 		}
 	})
 }
@@ -479,12 +486,35 @@ func (m *Model) deleteKey(key string) tea.Cmd {
 	return nil
 }
 
-// copyReview copies the open comments. This is the end of a review, and the
-// program then also saves the files.
-func (m *Model) copyReview() tea.Cmd {
-	d := m.markdown()
-	if d.Count == 0 {
+// copyReview copies the new and edited comments, or all open comments. This is
+// the end of a review, and the program then also saves the files.
+func (m *Model) copyReview(all bool) tea.Cmd {
+	comments := m.store.Data.ToCopy(all)
+	if len(comments) == 0 {
 		return m.saveReviewed(m.snap, true)
 	}
-	return copyText(d.Text, d.Count, m.snap)
+	return copyText(m.markdown(comments).Text, comments, m.snap)
+}
+
+// copied marks the comments as sent and saves the files.
+func (m *Model) copied(msg copiedMsg) tea.Cmd {
+	save := m.saveReviewed(msg.seen, false)
+	if m.snap == nil || m.snap.Branch != msg.seen.Branch {
+		// The store has the comments of a different branch now.
+		return save
+	}
+	if cmd := m.change(func(d *review.Data) { d.MarkSent(msg.comments) }); cmd != nil {
+		return tea.Batch(cmd, save)
+	}
+	n := len(msg.comments)
+	title, text := "✓ Copied "+plural(n, "comment"), "Paste them into your agent."
+	open := plural(m.store.Data.Open(), "open comment")
+	switch {
+	case !msg.direct:
+		title = "✓ Sent " + plural(n, "comment") + " to the terminal"
+		text = "If the paste is empty, permit clipboard access in the terminal settings. Then press Y to copy all " + open + "."
+	case m.store.Data.Open() > n:
+		text += " Y copies all " + open + "."
+	}
+	return tea.Batch(m.say(title, text), save)
 }
