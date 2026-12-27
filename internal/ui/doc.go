@@ -41,6 +41,8 @@ type document struct {
 	partial bool
 	// since is true when the document has the changes after the last review.
 	since bool
+	// hideSpace is true when the files do not show whitespace changes.
+	hideSpace bool
 	// byPath and byOldPath have the file index. byOldPath has only renamed
 	// files.
 	byPath, byOldPath map[string]int
@@ -57,6 +59,9 @@ type docFile struct {
 	opened []diff.Range
 	// gapsAsked is true after git started to read the gaps.
 	gapsAsked bool
+	// hideSpace is true when lines that changed only their whitespace are
+	// context.
+	hideSpace bool
 
 	added, removed, uncommitted int
 	fingerprint                 string
@@ -77,16 +82,7 @@ type docFile struct {
 func newDocument(files []diff.File, oldRev, newRev string, commit *git.Commit) *document {
 	d := &document{oldRev: oldRev, newRev: newRev, commit: commit, byPath: map[string]int{}, byOldPath: map[string]int{}}
 	d.files = make([]*docFile, len(files))
-	var next atomic.Int64
-	var wg sync.WaitGroup
-	for range min(runtime.GOMAXPROCS(0), len(files)) {
-		wg.Go(func() {
-			for i := int(next.Add(1)) - 1; i < len(files); i = int(next.Add(1)) - 1 {
-				d.files[i] = newDocFile(&files[i])
-			}
-		})
-	}
-	wg.Wait()
+	inParallel(len(files), func(i int) { d.files[i] = newDocFile(&files[i]) })
 	for i, f := range d.files {
 		d.byPath[f.Path] = i
 		if _, ok := d.byOldPath[f.OldPath]; !ok && f.Status == diff.StatusRenamed {
@@ -94,6 +90,20 @@ func newDocument(files []diff.File, oldRev, newRev string, commit *git.Commit) *
 		}
 	}
 	return d
+}
+
+// inParallel calls f for each number below n, and uses all processors.
+func inParallel(n int, f func(i int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), n) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
+				f(i)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func newDocFile(file *diff.File) *docFile {
@@ -633,6 +643,8 @@ func fileNotices(f *docFile, folded bool) []string {
 		out = append(out, "Binary file")
 	case len(f.Hunks) == 0 && f.Status == diff.StatusAdded:
 		out = append(out, "Empty file")
+	case len(f.Hunks) == 0 && len(f.orig.Hunks) > 0:
+		out = append(out, "Only whitespace changes, w shows them")
 	case folded && len(f.Hunks) > 0:
 		out = append(out, plural(f.added+f.removed, "changed line")+" folded, enter shows them")
 	}

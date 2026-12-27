@@ -100,6 +100,8 @@ func (m *Model) commonKey(key string) (tea.Cmd, bool) {
 		return m.toggleUncommitted(), true
 	case "S":
 		return m.toggleSince(), true
+	case "w":
+		m.toggleSpace()
 	case "H":
 		m.hideResolved = !m.hideResolved
 		m.rebuild()

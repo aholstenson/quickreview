@@ -94,6 +94,45 @@ func TestArrangeIsTheSameAsGit(t *testing.T) {
 	}
 }
 
+// TestHideSpaceIsTheSameAsGit compares the number of changed lines with the
+// result of git diff -w.
+func TestHideSpaceIsTheSameAsGit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	random := rand.New(rand.NewPCG(5, 6))
+	const n = 12
+	for name := range n {
+		f.write(fmt.Sprintf("f%02d.go", name), strings.Join(functions(20), "\n"))
+	}
+	f.commit("start")
+	for name := range n {
+		lines := functions(20)
+		for range 3 {
+			from := random.IntN(len(lines) - 20)
+			for i := from; i < from+5+random.IntN(15); i++ {
+				if lines[i] != "" {
+					lines[i] = "\t" + lines[i]
+				}
+			}
+			lines[from] = "\tchanged()"
+			lines = append(lines[:from+3], append([]string{"if ok {"}, lines[from+3:]...)...)
+		}
+		f.write(fmt.Sprintf("f%02d.go", name), strings.Join(lines, "\n"))
+	}
+	files, err := f.open().diff(context.Background(), nil, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for i := range files {
+		added, removed, _ := files[i].Arrange(diff.Options{HideSpace: true}).Stats()
+		got = append(got, fmt.Sprintf("%d\t%d\t%s", added, removed, files[i].Path))
+	}
+	if want := f.git("diff", "-w", "--numstat", "HEAD"); strings.Join(got, "\n") != want {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), want)
+	}
+}
+
 func TestWholeFile(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

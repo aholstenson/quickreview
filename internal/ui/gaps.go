@@ -25,6 +25,8 @@ const (
 // display tells how the documents show their files. A goroutine can read a
 // copy, because the map never changes.
 type display struct {
+	// hideSpace shows lines that changed only their whitespace as context.
+	hideSpace bool
 	// opened has the lines between the hunks that the user opened. The numbers
 	// are for the old version of a file, so they stay correct when the new
 	// version changes.
@@ -41,12 +43,17 @@ type gapsMsg struct {
 	err  error
 }
 
-// arranged returns the file with different lines on the screen.
-func (f *docFile) arranged(opened []diff.Range) *docFile {
-	out := &docFile{
-		File: f.orig.Arrange(diff.Options{Gaps: f.gaps, Opened: opened}),
-		orig: f.orig, gaps: f.gaps, opened: opened, gapsAsked: f.gapsAsked, fingerprint: f.fingerprint,
+// arranged returns the file with different lines on the screen. A message for f
+// that comes later does not change the result, so the result asks again.
+func (f *docFile) arranged(hideSpace bool, opened []diff.Range) *docFile {
+	file := f.orig.Arrange(diff.Options{Gaps: f.gaps, Opened: opened, HideSpace: hideSpace})
+	if file == f.File {
+		out := *f
+		out.hideSpace, out.opened, out.words = hideSpace, opened, nil
+		out.highlightAsked, out.gapsAsked = f.spans != nil, false
+		return &out
 	}
+	out := &docFile{File: file, orig: f.orig, gaps: f.gaps, opened: opened, hideSpace: hideSpace, fingerprint: f.fingerprint}
 	out.measure()
 	if f.spans != nil {
 		out.spans = f.moveColors(out.File)
@@ -62,13 +69,22 @@ func (f *docFile) moveColors(to *diff.File) [][][]highlight.Span {
 	for h := range f.Hunks {
 		for i, l := range f.Hunks[h].Lines {
 			known[key{l.Old, l.New}] = f.spans[h][i]
+			if l.Kind == diff.Context {
+				// These are for a line that is not context in the result.
+				known[key{l.Old, 0}], known[key{0, l.New}] = f.spans[h][i], f.spans[h][i]
+			}
 		}
 	}
 	out := make([][][]highlight.Span, len(to.Hunks))
 	for h := range to.Hunks {
 		out[h] = make([][]highlight.Span, len(to.Hunks[h].Lines))
 		for i, l := range to.Hunks[h].Lines {
-			out[h][i] = known[key{l.Old, l.New}]
+			spans, ok := known[key{l.Old, l.New}]
+			if !ok {
+				// The new version of a line is on the screen.
+				spans = known[key{0, l.New}]
+			}
+			out[h][i] = spans
 		}
 	}
 	return out
@@ -80,7 +96,8 @@ func (f *docFile) hidden(hunk int) int32 {
 	r := f.LeftOut(hunk)
 	if hunk == len(f.Hunks) {
 		if f.gaps == nil {
-			if f.MayContinue() {
+			// Whitespace changes can be hidden after the last hunk.
+			if r.From < f.orig.LeftOut(len(f.orig.Hunks)).From || f.orig.MayContinue() {
 				return unknownLines
 			}
 			return 0
@@ -124,10 +141,19 @@ func (d *document) fileOfOld(o oldFile) int {
 	if !ok {
 		i, ok = d.byPath[o.path]
 	}
-	if !ok || d.files[i].OldPath != o.path || len(d.files[i].Hunks) == 0 {
+	if !ok || d.files[i].OldPath != o.path || len(d.files[i].orig.Hunks) == 0 {
 		return -1
 	}
 	return i
+}
+
+// arrange shows or hides the whitespace changes of all files.
+func (d *document) arrange(hideSpace bool) {
+	if d.partial || d.hideSpace == hideSpace {
+		return
+	}
+	d.hideSpace = hideSpace
+	inParallel(len(d.files), func(i int) { d.files[i] = d.files[i].arranged(hideSpace, d.files[i].opened) })
 }
 
 // prepare arranges the files of a new document before it comes on the screen.
@@ -136,6 +162,7 @@ func (d *document) prepare(ctx context.Context, repo *git.Repo, show display) {
 	if d.partial {
 		return
 	}
+	d.arrange(show.hideSpace)
 	var wg sync.WaitGroup
 	for o, opened := range show.opened {
 		i := d.fileOfOld(o)
@@ -148,7 +175,7 @@ func (d *document) prepare(ctx context.Context, repo *git.Repo, show display) {
 			f.gapsAsked = true
 			if gaps, err := readGaps(ctx, repo, d, f); err == nil {
 				f.gaps = gaps
-				d.files[i] = f.arranged(opened)
+				d.files[i] = f.arranged(show.hideSpace, opened)
 			}
 		})
 	}
@@ -209,7 +236,7 @@ func (m *Model) showOpened() tea.Cmd {
 		}
 		f := m.doc.files[i]
 		if f.gaps != nil {
-			changed[i] = f.arranged(opened)
+			changed[i] = f.arranged(m.doc.hideSpace, opened)
 			continue
 		}
 		if f.gapsAsked {
@@ -251,6 +278,13 @@ func (m *Model) gapsLoaded(msg gapsMsg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// toggleSpace shows or hides the lines that changed only their whitespace.
+func (m *Model) toggleSpace() {
+	m.display.hideSpace = !m.display.hideSpace
+	m.selection, m.mouse.drag = nil, false
+	m.setDocument(m.doc)
 }
 
 // drawGap draws the header of a hunk with the number of hidden lines before

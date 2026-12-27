@@ -2,6 +2,7 @@ package diff
 
 import (
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -64,21 +65,46 @@ type Options struct {
 	// Opened has lines to show in addition to the context of the changes. The
 	// numbers are from the old version of the file.
 	Opened []Range
+	// HideSpace shows a line that changed only its whitespace as context. A
+	// file without other changes gets no hunks.
+	HideSpace bool
 }
 
 // Arrange returns the file with different hunks. It does not change f. The
 // result can be f.
 func (f *File) Arrange(o Options) *File {
-	if o.Gaps == nil || len(o.Opened) == 0 {
+	open := o.Gaps != nil && len(o.Opened) > 0
+	lines := make([][]Line, len(f.Hunks))
+	same, changed := true, false
+	for i, h := range f.Hunks {
+		lines[i] = h.Lines
+		if o.HideSpace {
+			lines[i] = ignoreSpace(h.Lines)
+			same = same && len(lines[i]) == len(h.Lines)
+		}
+		changed = changed || slices.ContainsFunc(lines[i], func(l Line) bool { return l.Kind != Context })
+	}
+	if same && !open {
 		return f
 	}
 	out := *f
 	out.Hunks = nil
+	if !changed {
+		return &out
+	}
+	if !open {
+		for i, h := range f.Hunks {
+			p := part{lines: lines[i], starts: []sectionStart{{0, h.Section}}}
+			p.old, p.new = h.oldEnd()-h.OldLines, h.newEnd()-h.NewLines
+			out.Hunks = append(out.Hunks, p.hunks(nil)...)
+		}
+		return &out
+	}
 	p := part{}
 	for i, h := range f.Hunks {
 		p.lines = append(p.lines, o.Gaps[i]...)
 		p.starts = append(p.starts, sectionStart{len(p.lines), h.Section})
-		p.lines = append(p.lines, h.Lines...)
+		p.lines = append(p.lines, lines[i]...)
 	}
 	p.lines = append(p.lines, o.Gaps[len(f.Hunks)]...)
 	out.Hunks = p.hunks(o.Opened)
@@ -194,6 +220,8 @@ func (f *File) LeftOut(i int) Range {
 // oldEnd returns the last line of the old version that is in the hunk or before
 // it.
 func (h Hunk) oldEnd() int { return h.OldStart + max(h.OldLines-1, 0) }
+
+func (h Hunk) newEnd() int { return h.NewStart + max(h.NewLines-1, 0) }
 
 // LastOld returns the number of the last line in the old version of the file.
 func (f *File) LastOld(gaps Gaps) int {

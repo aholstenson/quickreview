@@ -351,6 +351,12 @@ func (m *Model) openNote(id string) tea.Cmd {
 		m.pendingNote = id
 		return m.showScope()
 	}
+	if m.display.hideSpace {
+		m.toggleSpace()
+		if m.showNote(id) {
+			return m.say("Whitespace changes", "They show again, because the comment is on one of them.")
+		}
+	}
 	return m.say("Not in the changes", clean(c.Path)+" has no changes on this branch now.")
 }
 

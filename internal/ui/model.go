@@ -681,6 +681,7 @@ func (m *Model) setDocument(d *document) {
 	if old != nil && m.rows != nil {
 		where = m.position()
 	}
+	d.arrange(m.display.hideSpace)
 	if old != nil && old != d {
 		// Keep the colors of files that did not change.
 		known := map[string]*docFile{}
@@ -729,7 +730,7 @@ func (m *Model) keepOpen(old, d *document) {
 // lines.
 func sameLines(a, b *docFile) bool {
 	// The fingerprint does not have the text of the opened lines.
-	texts := len(a.opened)+len(b.opened) > 0
+	texts := len(a.opened)+len(b.opened) > 0 || a.hideSpace != b.hideSpace
 	return slices.EqualFunc(a.Hunks, b.Hunks, func(a, b diff.Hunk) bool {
 		return len(a.Lines) == len(b.Lines) &&
 			(!texts || slices.EqualFunc(a.Lines, b.Lines, func(a, b diff.Line) bool { return a.Text == b.Text }))

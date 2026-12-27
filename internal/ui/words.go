@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/aholstenson/quickreview/internal/diff"
@@ -64,7 +67,14 @@ func (f *docFile) compareBlock(hunk, start, end int) [][]diff.Span {
 		}
 	}
 	old, new := diff.ChangedWords(removed, added)
-	return append(old, new...)
+	out := append(old, new...)
+	if f.hideSpace {
+		for i := range out {
+			text := f.lineText(hunk, start+i)
+			out[i] = slices.DeleteFunc(out[i], func(s diff.Span) bool { return strings.TrimSpace(text[s.From:s.To]) == "" })
+		}
+	}
+	return out
 }
 
 // markWords colors the changed parts of a line. area is where the text of the

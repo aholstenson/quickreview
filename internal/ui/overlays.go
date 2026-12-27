@@ -226,7 +226,7 @@ var helpColumns = [2][]helpSection{
 			{"L", "column or top panel"}, {"+ -", "panel size"},
 		}},
 		{"Compare", []hint{
-			{"b", "choose base branch"}, {"u", "show or hide uncommitted"}, {"S", "changes since your review"}, {"ctrl+r", "reload changes"}, {"q", "quit"},
+			{"b", "choose base branch"}, {"u", "show or hide uncommitted"}, {"w", "show or hide whitespace changes"}, {"S", "changes since your review"}, {"ctrl+r", "reload changes"}, {"q", "quit"},
 		}},
 	},
 	{

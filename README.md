@@ -107,6 +107,7 @@ In the comment editor, `enter` saves the comment, `shift+enter` (or `ctrl+j` or 
 | --- | --- |
 | `b` | Choose the base branch |
 | `u` | Show or hide uncommitted changes |
+| `w` | Show or hide whitespace changes |
 | `S` | Show only the changes since your last review, or all changes |
 | `ctrl+r` | Reload changes |
 | `q` | Quit |
@@ -164,6 +165,12 @@ The diff shows three lines around each change. Rows with `⋯` show where lines 
 - The lines stay open when the diff updates. Fold the file to hide them again.
 
 Press `o` to open the file at the current line in your editor. When you close the editor, the diff shows your changes.
+
+## Hide whitespace changes
+
+Press `w` when an agent changed the indent of a block. A line that changed only its whitespace then shows as context, and a file with no other changes shows `Only whitespace changes`. The title shows `whitespace hidden` until you press `w` again.
+
+Whitespace changes stay visible in a block that also has more than 1500 other changed lines.
 
 ## Changes since your last review
 

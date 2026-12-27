@@ -100,6 +100,12 @@ func (m *Model) drawTitle(c *canvas) {
 		m.button(rect{right, 0, 19, 1}, "u")
 	}
 	right -= 2
+	if m.display.hideSpace {
+		const text = "○ whitespace hidden"
+		right = c.right(right, 0, text, t.soft, false)
+		m.button(rect{right, 0, ansi.StringWidth(text), 1}, "w")
+		right -= 2
+	}
 	x := c.put(2, 0, right, truncate(clean(m.snap.Branch), c.w/3), t.text, true)
 	x = c.put(x, 0, right, "  compared with  ", t.soft, false)
 	base := x
@@ -536,7 +542,7 @@ func (m *Model) drawFooter(c *canvas) {
 	case m.cursor < len(m.rows.rows) && m.rows.rows[m.cursor].kind == rowFile:
 		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"enter", "fold"}, {"space", "viewed"}, {"C", "comment on file"}, {"u", "uncommitted"}, {"?", "help"}}
 	default:
-		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"v", "select"}, {"c", "comment"}, {"f", "flag"}, {"space", "viewed"}, {"o", "open in editor"}, {"u", "uncommitted"}, {"?", "help"}}
+		hints = []hint{{"→", "next file"}, {".", "next commit"}, {"/", "search"}, {"v", "select"}, {"c", "comment"}, {"f", "flag"}, {"space", "viewed"}, {"o", "open in editor"}, {"u", "uncommitted"}, {"w", "whitespace"}, {"?", "help"}}
 	}
 	if m.mode == modeNormal && m.selection == nil && m.hasSince() && len(hints) > 0 {
 		text := "since review"
